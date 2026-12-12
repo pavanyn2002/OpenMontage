@@ -23,7 +23,7 @@ from tools.base_tool import (
 # Long-edge cap per requested quality. Pexels labels 1280/1920-wide files
 # "hd" and 640/960-wide files "sd"; newer videos leave `quality` null, so
 # the cap stands in for the label (and keeps us off 4K downloads).
-_QUALITY_LONG_EDGE_CAP = {"hd": 1920, "sd": 960}
+_QUALITY_LONG_EDGE_CAP = {"uhd": 4096, "hd": 1920, "sd": 960}
 
 
 def _long_edge(video_file: dict) -> int:
@@ -117,7 +117,7 @@ class PexelsVideo(BaseTool):
             "page": {"type": "integer", "default": 1},
             "preferred_quality": {
                 "type": "string",
-                "enum": ["hd", "sd"],
+                "enum": ["uhd", "hd", "sd"],
                 "default": "hd",
             },
             "output_path": {"type": "string"},

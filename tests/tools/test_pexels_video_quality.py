@@ -83,3 +83,16 @@ def test_no_downloadable_file_fails_cleanly(monkeypatch, tmp_path, files):
     result = PexelsVideo().execute({"query": "ocean", "output_path": str(tmp_path / "v.mp4")})
     assert not result.success
     assert "No downloadable video file" in result.error
+
+
+def test_uhd_preference_with_null_labels_picks_4k():
+    from tools.video.pexels_video import select_video_file
+
+    files = [
+        {"link": "https://cdn/1080.mp4", "quality": None, "width": 1920, "height": 1080},
+        {"link": "https://cdn/2160.mp4", "quality": None, "width": 3840, "height": 2160},
+        {"link": "https://cdn/360.mp4", "quality": None, "width": 640, "height": 360},
+    ]
+
+    assert select_video_file(files, "uhd")["link"] == "https://cdn/2160.mp4"
+    assert select_video_file(files, "hd")["link"] == "https://cdn/1080.mp4"
