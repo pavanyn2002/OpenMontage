@@ -153,7 +153,16 @@ class VideoCompose(BaseTool):
                     "transcript_comparison when a file path is unavailable."
                 ),
             },
-            "subtitle_path": {"type": "string"},
+            "subtitle_path": {
+                "type": "string",
+                "description": (
+                    ".srt (or JSON word timings: [{word,start,end}] seconds, or "
+                    "{words:[...]}) to caption the render. FFmpeg burns it in; "
+                    "Remotion compositions get it as word captions unless "
+                    "edit_decisions has an explicit captions prop. Falls back to "
+                    "edit_decisions.subtitles.source when subtitles.enabled."
+                ),
+            },
             "subtitle_style": {
                 "type": "object",
                 "description": "ASS subtitle styling. Also extracted from edit_decisions.subtitles if not provided.",
@@ -1834,6 +1843,12 @@ class VideoCompose(BaseTool):
                 remotion_inputs["remotion_concurrency"] = inputs["remotion_concurrency"]
             if inputs.get("public_dir") is not None:
                 remotion_inputs["public_dir"] = inputs["public_dir"]
+            # Captions: _remotion_render builds the composition's word
+            # captions from these (FFmpeg burns the .srt instead).
+            if inputs.get("subtitle_path"):
+                remotion_inputs["subtitle_path"] = inputs["subtitle_path"]
+            if inputs.get("options"):
+                remotion_inputs["options"] = inputs["options"]
             render_result = self._remotion_render(remotion_inputs)
 
             # Governance: NEVER silently fall back to FFmpeg when Remotion fails.
@@ -1902,6 +1917,9 @@ class VideoCompose(BaseTool):
                 narration_transcript_path=inputs.get("narration_transcript_path"),
                 script_text=inputs.get("script_text") or self._read_text_file(
                     inputs.get("script_path")
+                ),
+                captions_rendered=bool(
+                    (render_result.data or {}).get("captions_rendered")
                 ),
             )
 
@@ -2187,6 +2205,8 @@ class VideoCompose(BaseTool):
         if isinstance((composition_data.get("subtitles") or {}).get("caption_props"), dict):
             props["captionProps"] = composition_data["subtitles"]["caption_props"]
 
+        caption_info = self._apply_remotion_captions(props, composition_id, inputs)
+
         if composition_id == "CinematicRenderer":
             if not props.get("scenes") and props.get("cuts"):
                 props["scenes"] = self._cuts_to_cinematic_scenes(props["cuts"])
@@ -2338,9 +2358,89 @@ class VideoCompose(BaseTool):
                 "output": str(output_path),
                 "profile": profile_name,
                 "staged_media_count": staged_count,
+                **caption_info,
             },
             artifacts=[str(output_path)],
         )
+
+    # Compositions whose ``captions`` prop draws word captions, and its shape:
+    # CinematicRenderer wants ``{words: [...], ...style}``; the others a flat list.
+    _CAPTION_COMPOSITIONS = {
+        "CinematicRenderer": "config",
+        "Explainer": "list",
+        "TalkingHead": "list",
+    }
+
+    @staticmethod
+    def _caption_words_of(value: Any) -> list[Any]:
+        """Word list of a ``captions`` prop in either shape (empty if none)."""
+        if isinstance(value, dict):
+            words = value.get("words")
+            return words if isinstance(words, list) else []
+        return value if isinstance(value, list) else []
+
+    def _apply_remotion_captions(
+        self, props: dict[str, Any], composition_id: str, inputs: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Fill the composition's ``captions`` prop from a subtitle file.
+
+        An explicit non-empty ``captions`` prop wins (normalised to the
+        composition's shape). Otherwise captions are built from
+        ``inputs.subtitle_path`` or, when ``subtitles.enabled``, from
+        ``subtitles.source``. ``subtitles.enabled: false`` and
+        ``options.subtitle_burn: false`` mean no generated captions.
+
+        Mutates *props* (the render's private copy) and returns the caption
+        facts recorded in the render result.
+        """
+        info: dict[str, Any] = {"captions_rendered": False, "caption_word_count": 0}
+        shape = self._CAPTION_COMPOSITIONS.get(composition_id)
+        if shape is None:
+            return info
+
+        explicit_words = self._caption_words_of(props.get("captions"))
+        if explicit_words:
+            if shape == "config" and isinstance(props["captions"], list):
+                props["captions"] = {"words": explicit_words}
+            elif shape == "list" and isinstance(props["captions"], dict):
+                props["captions"] = explicit_words
+            info.update(
+                captions_rendered=True,
+                caption_word_count=len(explicit_words),
+                caption_source="edit_decisions.captions",
+            )
+            return info
+
+        subtitles = props.get("subtitles") or {}
+        options = inputs.get("options") or {}
+        if subtitles.get("enabled") is False or options.get("subtitle_burn") is False:
+            return info
+        source = inputs.get("subtitle_path")
+        if not source and subtitles.get("enabled"):
+            source = subtitles.get("source")
+        if not source:
+            return info
+
+        from tools.video.caption_words import load_word_captions
+
+        try:
+            words = load_word_captions(source)
+        except (OSError, ValueError) as exc:
+            info["caption_warning"] = f"Could not read captions from {source}: {exc}"
+            logging.getLogger(__name__).warning(info["caption_warning"])
+            return info
+        if not words:
+            info["caption_warning"] = f"No caption words found in {source}"
+            logging.getLogger(__name__).warning(info["caption_warning"])
+            return info
+
+        props["captions"] = {"words": words} if shape == "config" else words
+        info.update(
+            captions_rendered=True,
+            caption_word_count=len(words),
+            caption_source=str(source),
+        )
+        return info
 
     # ------------------------------------------------------------------
     # Final self-review — mandatory post-render inspection
@@ -2500,8 +2600,13 @@ class VideoCompose(BaseTool):
         proposal_packet: dict[str, Any] | None = None,
         narration_transcript_path: str | Path | None = None,
         script_text: str | None = None,
+        captions_rendered: bool = False,
     ) -> dict[str, Any]:
         """Run post-render self-review and produce a final_review artifact.
+
+        ``captions_rendered`` tells the subtitle check that the Remotion
+        composition drew word captions into the frames: burned in, so they
+        are present even though ffprobe sees no subtitle stream.
 
         This is the governance contract: the compose runtime MUST inspect
         the actual rendered output before marking the stage complete.
@@ -2808,12 +2913,17 @@ class VideoCompose(BaseTool):
             "subtitles_present": False,
             "issues": [],
         }
+        if captions_rendered:
+            # Burned into the frames by the composition: not a stream ffprobe
+            # can see, but present.
+            subtitle_check["captions_rendered"] = True
+            subtitle_check["subtitles_present"] = True
         if edit_decisions:
-            ed_subs = edit_decisions.get("subtitles", {})
+            ed_subs = edit_decisions.get("subtitles") or {}
             subtitle_check["subtitles_expected"] = bool(ed_subs.get("enabled"))
 
             # Check if output has subtitle stream
-            if technical_probe.get("valid_container"):
+            if technical_probe.get("valid_container") and not captions_rendered:
                 try:
                     cmd = [
                         "ffprobe", "-v", "quiet", "-print_format", "json",
