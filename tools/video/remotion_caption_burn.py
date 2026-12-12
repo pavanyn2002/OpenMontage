@@ -46,10 +46,73 @@ from tools.base_tool import (
     Determinism,
     ExecutionMode,
     ResourceProfile,
+    ToolCommandError,
     ToolResult,
     ToolStability,
     ToolTier,
 )
+
+
+# ---------------------------------------------------------------------- #
+#  Render timing: the TalkingHead composition is sized from these props
+# ---------------------------------------------------------------------- #
+
+_DEFAULT_FPS = 30.0
+_MIN_FPS, _MAX_FPS = 1.0, 120.0
+# Absorbs float noise in duration * fps (8.0 * 30 = 240.00000000000003).
+_FRAME_EPSILON = 1e-3
+# Remotion's compositor can intermittently miss frames under high render
+# concurrency ("No frame found at position N"); see issue #433.
+_NO_FRAME_FOUND = "No frame found"
+
+
+def _parse_rate(rate: Any) -> float | None:
+    """'30000/1001' -> 29.97..., '25' -> 25.0; None for 0/0 or junk."""
+    try:
+        num, _, den = str(rate).partition("/")
+        value = float(num) / float(den or 1)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    return value if _MIN_FPS <= value <= _MAX_FPS else None
+
+
+def _positive_float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 and math.isfinite(number) else None
+
+
+def _format_number(value: float) -> str:
+    """CLI form of an fps value: 25.0 -> '25', 29.97003 -> '29.97003'."""
+    return f"{value:.5f}".rstrip("0").rstrip(".")
+
+
+def _render_timing(
+    format_duration: float, stream: dict[str, Any]
+) -> tuple[float, int, float]:
+    """Return ``(fps, frame_count, duration_s)`` for the TalkingHead render.
+
+    The composition runs at the source frame rate, so composition frame N
+    is source frame N, and stops at the video stream's last frame: the
+    container duration can include a longer audio track, and ceil() used
+    to add one frame past the end. Either made OffthreadVideo request a
+    source frame that does not exist.
+    """
+    fps = (
+        _parse_rate(stream.get("avg_frame_rate"))
+        or _parse_rate(stream.get("r_frame_rate"))
+        or _DEFAULT_FPS
+    )
+    fps = round(fps, 5)
+    stream_duration = _positive_float(stream.get("duration"))
+    duration = min(format_duration, stream_duration) if stream_duration else format_duration
+    frames = math.floor(duration * fps + _FRAME_EPSILON)
+    nb_frames = _positive_float(stream.get("nb_frames"))
+    if nb_frames:
+        frames = min(frames, int(nb_frames))
+    return fps, max(1, frames), duration
 
 
 # ---------------------------------------------------------------------- #
@@ -439,6 +502,25 @@ class RemotionCaptionBurn(BaseTool):
     #  Remotion render
     # ------------------------------------------------------------------ #
 
+    def _probe_video_stream(self, input_path: str) -> dict[str, Any]:
+        """Frame rate, duration and frame count of the first video stream.
+
+        Returns ``{}`` when ffprobe output is unusable; the caller then
+        falls back to 30 fps over the container duration.
+        """
+        cmd = [
+            "ffprobe", "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=avg_frame_rate,r_frame_rate,duration,nb_frames",
+            "-of", "json",
+            input_path,
+        ]
+        try:
+            streams = json.loads(self.run_command(cmd).stdout or "{}").get("streams") or []
+        except (ToolCommandError, ValueError, AttributeError):
+            return {}
+        return streams[0] if streams and isinstance(streams[0], dict) else {}
+
     def _render_remotion(
         self,
         input_path: str,
@@ -464,8 +546,10 @@ class RemotionCaptionBurn(BaseTool):
         ]
         dur_result = self.run_command(dur_cmd)
         dur_out = dur_result.stdout
-        duration_s = float(dur_out.strip().split("\n")[0])
-        total_frames = math.ceil(duration_s * 30)
+        format_duration = float(dur_out.strip().split("\n")[0])
+        fps, total_frames, duration_s = _render_timing(
+            format_duration, self._probe_video_stream(input_path)
+        )
 
         # Detect video dimensions
         dim_cmd = [
@@ -495,6 +579,11 @@ class RemotionCaptionBurn(BaseTool):
             "wordsPerPage": words_per_page,
             "fontSize": font_size,
             "highlightColor": highlight_color,
+            # Read by calculateTalkingHeadMetadata to size the composition.
+            "durationInFrames": total_frames,
+            "fps": fps,
+            "width": width,
+            "height": height,
             **({"captionProps": caption_props} if caption_props else {}),
         }
         separator = self._caption_word_separator(thai)
@@ -512,12 +601,21 @@ class RemotionCaptionBurn(BaseTool):
             npx_bin, "remotion", "render",
             "TalkingHead",
             f"--props={props_file.relative_to(root)}",
-            f"--width={width}", f"--height={height}", "--fps=30",
+            f"--width={width}", f"--height={height}", f"--fps={_format_number(fps)}",
             f"--frames=0-{total_frames - 1}",
             "--codec=h264", "--crf=18",
             f"--output={str(Path(output_path).resolve())}",
         ]
-        self.run_command(render_cmd, cwd=str(root))
+        retried = False
+        try:
+            self.run_command(render_cmd, cwd=str(root))
+        except ToolCommandError as exc:
+            if _NO_FRAME_FOUND not in str(exc):
+                raise
+            # Intermittent compositor frame misses under parallel rendering
+            # (#433); a single-threaded render is slower but reliable.
+            retried = True
+            self.run_command([*render_cmd, "--concurrency=1"], cwd=str(root))
 
         if not Path(output_path).exists():
             return ToolResult(success=False, error="Remotion render produced no output")
@@ -529,9 +627,11 @@ class RemotionCaptionBurn(BaseTool):
                 "output": output_path,
                 "duration_seconds": round(duration_s, 2),
                 "total_frames": total_frames,
+                "fps": fps,
                 "caption_count": len(captions),
                 "overlay_count": len(overlays or []),
                 "words_per_page": words_per_page,
+                "render_retried_with_concurrency_1": retried,
             },
             artifacts=[output_path],
         )

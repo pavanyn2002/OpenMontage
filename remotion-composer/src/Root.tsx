@@ -5,7 +5,11 @@ import {
   calculateCinematicMetadata,
 } from "./CinematicRenderer";
 import { signalFromTomorrowWithMusicFixture } from "./cinematic/fixtures";
-import { TalkingHead, TalkingHeadProps } from "./TalkingHead";
+import {
+  TalkingHead,
+  TalkingHeadProps,
+  calculateTalkingHeadMetadata,
+} from "./TalkingHead";
 import {
   TitledVideo,
   calculateTitledVideoMetadata,
@@ -179,7 +183,9 @@ export const Root: React.FC = () => {
       <Composition
         id="TalkingHead"
         component={TalkingHead}
+        // Placeholder: calculateTalkingHeadMetadata sizes it from the clip (#433).
         durationInFrames={30 * 300}
+        calculateMetadata={calculateTalkingHeadMetadata}
         fps={30}
         width={1080}
         height={1920}

@@ -1,11 +1,13 @@
 import {
   AbsoluteFill,
+  CalculateMetadataFunction,
   OffthreadVideo,
   Sequence,
   interpolate,
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
+import { getVideoMetadata } from "@remotion/media-utils";
 import { CaptionOverlay, CaptionProps, WordCaption } from "./components/CaptionOverlay";
 import { resolveAsset } from "./lib/resolveAsset";
 import { TextCard } from "./components/TextCard";
@@ -309,7 +311,55 @@ export interface TalkingHeadProps {
   // Pass "" for CJK captions (no inter-word spacing); defaults to " ".
   captionWordSeparator?: string;
   captionProps?: CaptionProps; // extra CaptionOverlay props, applied last
+  // Composition size, set by remotion_caption_burn from ffprobe: the source
+  // frame rate and the video stream's frame count, so no composition frame
+  // maps past the clip's last frame (#433).
+  durationInFrames?: number;
+  fps?: number;
+  width?: number;
+  height?: number;
 }
+
+const DEFAULT_FPS = 30;
+const DEFAULT_WIDTH = 1080;
+const DEFAULT_HEIGHT = 1920;
+const FALLBACK_DURATION_IN_FRAMES = DEFAULT_FPS * 300;
+
+const positive = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+
+/**
+ * Size the composition from the input video rather than a fixed 9000 frames.
+ * Props from the Python tool win; otherwise the clip itself is probed.
+ */
+export const calculateTalkingHeadMetadata: CalculateMetadataFunction<
+  TalkingHeadProps
+> = async ({ props }) => {
+  const fps = positive(props.fps) ?? DEFAULT_FPS;
+  const width = Math.round(positive(props.width) ?? DEFAULT_WIDTH);
+  const height = Math.round(positive(props.height) ?? DEFAULT_HEIGHT);
+  const frames = positive(props.durationInFrames);
+  if (frames) {
+    return { durationInFrames: Math.max(1, Math.floor(frames)), fps, width, height };
+  }
+  if (!props.videoSrc) {
+    return { durationInFrames: FALLBACK_DURATION_IN_FRAMES, fps, width, height };
+  }
+  try {
+    const meta = await getVideoMetadata(resolveAsset(props.videoSrc));
+    return {
+      // floor: a trailing partial frame would seek past the last source frame.
+      durationInFrames: Math.max(1, Math.floor(meta.durationInSeconds * fps)),
+      fps,
+      width: Math.round(positive(props.width) ?? meta.width),
+      height: Math.round(positive(props.height) ?? meta.height),
+    };
+  } catch {
+    return { durationInFrames: FALLBACK_DURATION_IN_FRAMES, fps, width, height };
+  }
+};
 
 export const TalkingHead: React.FC<TalkingHeadProps> = ({
   videoSrc,
