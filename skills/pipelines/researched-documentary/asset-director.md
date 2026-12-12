@@ -33,6 +33,16 @@ Run `direct_clip_search` per chapter with all of the chapter's slot queries,
 profile (landscape, `min_width: 1280`, `min_duration` at least the slot length).
 While it runs, find the music bed (step 5).
 
+The tool searches every source, ranks the pooled results by text relevance to the
+query, and drops those under `min_relevance` (default 0.35), so an unrelated
+archive.org item no longer fills a slot just because that source answered first.
+Give each query a `description` (the shot's intent) and, for a named subject,
+`must_include` (e.g. `["voyager"]`). Downloads over `max_file_mb` (default 150) are
+skipped and listed in `skipped_oversize`. For a long shot list, run first with
+`search_only: true`, review the ranked `candidates` and their thumbnail URLs, then
+download only the queries worth it. A query that ran out of its share of
+`timeout_seconds` shows `budget_exhausted: true` in `query_reports`; re-run it.
+
 ### 1b. Search Stills
 
 Archival stills with slow movement are the default look of a documentary: photographs,
