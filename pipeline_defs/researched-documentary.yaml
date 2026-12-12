@@ -188,6 +188,7 @@ stages:
     required_tools:
       - direct_clip_search
     optional_tools:
+      - stock_image_search
       - footage_match
       - corpus_builder
       - clip_search
@@ -200,6 +201,7 @@ stages:
       - music_gen
     tools_available:
       - direct_clip_search
+      - stock_image_search
       - footage_match
       - corpus_builder
       - clip_search

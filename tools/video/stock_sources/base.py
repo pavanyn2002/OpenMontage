@@ -105,6 +105,9 @@ class SearchFilters:
     max_duration: Optional[float] = None    # seconds; None = no ceiling
     orientation: Optional[str] = None       # "landscape" | "portrait" | "square"
     min_width: Optional[int] = None         # resolution floor in pixels
+    # Size cap in pixels for adapters that can serve a resized rendition
+    # (e.g. Wikimedia thumbnails, transcoded derivatives). None = adapter default.
+    max_width: Optional[int] = None
     per_page: int = 20
     page: int = 1
 
