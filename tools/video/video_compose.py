@@ -54,6 +54,11 @@ from tools.base_tool import (
     ToolStability,
     ToolTier,
 )
+from tools.video.cinematic_diagrams import (
+    diagram_problem,
+    diagram_scene,
+    diagram_source_note,
+)
 
 
 class VideoCompose(BaseTool):
@@ -250,6 +255,7 @@ class VideoCompose(BaseTool):
     _REMOTION_COMPONENTS = [
         "text_card", "stat_card", "callout", "comparison",
         "progress", "chart", "bar_chart", "line_chart", "pie_chart", "kpi_grid",
+        "diagram",
     ]
 
     best_for = [
@@ -785,6 +791,7 @@ class VideoCompose(BaseTool):
 
     _REMOTION_SCENE_TYPES = {
         "text_card", "stat_card", "callout", "comparison", "progress", "chart",
+        "diagram",
     }
 
     # Maps renderer_family (set at proposal stage) to Remotion composition ID.
@@ -917,17 +924,23 @@ class VideoCompose(BaseTool):
             }
 
             stat_value = cut.get("value")
-            if cut_type in stat_types and stat_value not in (None, ""):
+            is_image = bool(source) and VideoCompose._is_image_source(source)
+            if cut_type == "diagram" and diagram_problem(cut, is_image) is None:
+                # Animated diagram drawn from data (see cinematic_diagrams.py).
+                scene = diagram_scene(cut, common, is_image)
+            elif cut_type in stat_types and stat_value not in (None, ""):
                 # Cited number: big value, short label, "Source: <name>" line.
                 scene: dict[str, Any] = {**common, "kind": "stat", "value": str(stat_value)}
                 for field, prop in (("label", "label"), ("source_name", "sourceName")):
                     if cut.get(field):
                         scene[prop] = str(cut[field])
-                if source:
-                    scene["backgroundSrc"] = source
-                    scene["backgroundTrimBeforeSeconds"] = source_in
-                    scene["backgroundTrimAfterSeconds"] = source_out
-            elif cut_type in title_types or cut_type in stat_types or not source:
+                VideoCompose._attach_card_background(scene, source, source_in, source_out)
+            elif (
+                cut_type in title_types
+                or cut_type in stat_types
+                or cut_type == "diagram"  # undrawable diagram: title fallback
+                or not source
+            ):
                 scene = {
                     **common,
                     "kind": "title",
@@ -939,12 +952,9 @@ class VideoCompose(BaseTool):
                         or scene_id
                     ),
                 }
-                if source:
-                    scene["backgroundSrc"] = source
-                    scene["backgroundTrimBeforeSeconds"] = source_in
-                    scene["backgroundTrimAfterSeconds"] = source_out
+                VideoCompose._attach_card_background(scene, source, source_in, source_out)
             else:
-                if VideoCompose._is_image_source(source):
+                if is_image:
                     # Stills (archival photos) get a Ken Burns move in
                     # SceneImage; <OffthreadVideo> cannot decode them.
                     scene = {**common, "kind": "image", "src": source}
@@ -973,6 +983,51 @@ class VideoCompose(BaseTool):
             timeline_cursor += duration
 
         return scenes
+
+    @staticmethod
+    def _attach_card_background(
+        scene: dict[str, Any], source: str, source_in: float, source_out: float
+    ) -> None:
+        """Set a title/stat card's background, tagged so stills use <Img>.
+
+        <OffthreadVideo> cannot decode a jpg/png/webp, and a still has no
+        source interval, so image backgrounds carry no trim window.
+        """
+        if not source:
+            return
+        scene["backgroundSrc"] = source
+        if VideoCompose._is_image_source(source):
+            scene["backgroundKind"] = "image"
+            return
+        scene["backgroundKind"] = "video"
+        scene["backgroundTrimBeforeSeconds"] = source_in
+        scene["backgroundTrimAfterSeconds"] = source_out
+
+    @staticmethod
+    def _diagram_warnings(cuts: list[dict[str, Any]]) -> list[str]:
+        """Problems with ``type: "diagram"`` cuts, one line per affected cut.
+
+        An undrawable diagram renders as a title card (see
+        ``_cuts_to_cinematic_scenes``); these lines say why, so the fallback is
+        visible in the render result instead of silent.
+        """
+        warnings: list[str] = []
+        for index, cut in enumerate(cuts):
+            if str(cut.get("type") or "").lower() != "diagram":
+                continue
+            source = str(cut.get("source") or "")
+            is_image = bool(source) and VideoCompose._is_image_source(source)
+            scene_id = str(cut.get("id") or f"cut-{index + 1}")
+            problem = diagram_problem(cut, is_image)
+            if problem is not None:
+                warnings.append(
+                    f"cut {scene_id}: {problem}; rendered as a title card instead"
+                )
+                continue
+            note = diagram_source_note(cut, is_image)
+            if note is not None:
+                warnings.append(f"cut {scene_id}: {note}")
+        return warnings
 
     @staticmethod
     def _file_uri_to_raw_path(uri: str) -> str:
@@ -2226,8 +2281,12 @@ class VideoCompose(BaseTool):
 
         caption_info = self._apply_remotion_captions(props, composition_id, inputs)
 
+        diagram_warnings: list[str] = []
         if composition_id == "CinematicRenderer":
             if not props.get("scenes") and props.get("cuts"):
+                diagram_warnings = self._diagram_warnings(props["cuts"])
+                for warning in diagram_warnings:
+                    logging.getLogger("video_compose").warning("[diagram] %s", warning)
                 props["scenes"] = self._cuts_to_cinematic_scenes(props["cuts"])
             props.pop("cuts", None)
             if not props.get("scenes"):
@@ -2378,6 +2437,7 @@ class VideoCompose(BaseTool):
                 "profile": profile_name,
                 "staged_media_count": staged_count,
                 **caption_info,
+                **({"diagram_warnings": diagram_warnings} if diagram_warnings else {}),
             },
             artifacts=[str(output_path)],
         )

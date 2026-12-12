@@ -63,7 +63,89 @@
           },
           "type": {
             "type": "string",
-            "description": "Cut kind for composition runtimes, e.g. text_card, hero_title, stat_card. Omit for plain footage."
+            "description": "Cut kind for composition runtimes, e.g. text_card, hero_title, stat_card, diagram. Omit for plain footage."
+          },
+          "diagram": {
+            "type": "object",
+            "description": "diagram cuts: animated diagram drawn deterministically from this data by CinematicRenderer. `source` is \"\" or, for waveform_reveal / annotated_image (or as a dim backdrop for the others), an image path.",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["counter", "signal_travel", "solar_map", "word_grid", "waveform_reveal", "annotated_image", "timeline"]
+              },
+              "from": { "type": "number", "description": "counter: start value (default 0)" },
+              "to": { "type": "number", "description": "counter: end value" },
+              "decimals": { "type": "integer", "minimum": 0, "description": "counter: decimal places" },
+              "prefix": { "type": "string", "description": "counter: text before the number, e.g. \"$\"" },
+              "suffix": { "type": "string", "description": "counter: text after the number, e.g. \" billion km\"" },
+              "unit": { "type": "string", "description": "counter: unit after the number, set smaller in the accent colour" },
+              "label": { "type": "string", "description": "counter: line under the number; waveform_reveal: caption" },
+              "from_label": { "type": "string", "description": "signal_travel: transmitting end (spacecraft glyph)" },
+              "to_label": { "type": "string", "description": "signal_travel: receiving end (Earth glyph)" },
+              "travel_label": { "type": "string", "description": "signal_travel: revealed when the signal arrives, e.g. \"23 hours one way\"" },
+              "pulses": { "type": "integer", "minimum": 1, "description": "signal_travel: pulses sent (default 3)" },
+              "direction": { "type": "string", "enum": ["to", "from"], "description": "signal_travel: \"to\" = from_label sends to to_label (default)" },
+              "bodies": {
+                "type": "array",
+                "description": "solar_map: planets, Sun implied at the centre",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "orbit_au"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "orbit_au": { "type": "number", "exclusiveMinimum": 0 },
+                    "angle_deg": { "type": "number", "description": "optional fixed position angle (0 = right, counter-clockwise)" }
+                  }
+                }
+              },
+              "paths": {
+                "type": "array",
+                "description": "solar_map: trajectories from Earth through `via` bodies, then out along exit_angle_deg",
+                "items": {
+                  "type": "object",
+                  "required": ["label", "via"],
+                  "properties": {
+                    "label": { "type": "string" },
+                    "via": { "type": "array", "items": { "type": "string" } },
+                    "exit_angle_deg": { "type": "number" },
+                    "color": { "type": "string" }
+                  }
+                }
+              },
+              "year_from": { "type": "integer", "description": "solar_map: year counter start" },
+              "year_to": { "type": "integer", "description": "solar_map: year counter end" },
+              "words": { "type": "array", "items": { "type": "string" }, "description": "word_grid: words, revealed scattered" },
+              "columns": { "type": "integer", "minimum": 1, "description": "word_grid: grid columns" },
+              "highlight": { "type": "array", "items": { "type": "string" }, "description": "word_grid: words set in the accent colour" },
+              "annotations": {
+                "type": "array",
+                "description": "annotated_image: points of interest, as fractions of the image",
+                "items": {
+                  "type": "object",
+                  "required": ["x", "y", "label"],
+                  "properties": {
+                    "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "y": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "r": { "type": "number", "minimum": 0, "maximum": 1, "description": "circle radius as a fraction of frame height" },
+                    "label": { "type": "string" }
+                  }
+                }
+              },
+              "events": {
+                "type": "array",
+                "description": "timeline: events in order",
+                "items": {
+                  "type": "object",
+                  "required": ["year", "label"],
+                  "properties": {
+                    "year": { "type": ["number", "string"] },
+                    "label": { "type": "string" }
+                  }
+                }
+              },
+              "highlight_index": { "type": "integer", "minimum": 0, "description": "timeline: event the marker travels to (default last)" }
+            }
           },
           "text": {
             "type": "string",
@@ -75,11 +157,11 @@
           },
           "label": {
             "type": "string",
-            "description": "stat_card: short label under the value"
+            "description": "stat_card: short label under the value; diagram: small caption line"
           },
           "source_name": {
             "type": "string",
-            "description": "stat_card: citation shown as \"Source: <name>\""
+            "description": "stat_card / diagram: citation shown as \"Source: <name>\""
           },
           "reason": { "type": "string" }
         },
