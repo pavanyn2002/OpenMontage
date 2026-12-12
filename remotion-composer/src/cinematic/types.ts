@@ -30,7 +30,24 @@ export interface CinematicTitleScene extends CinematicBaseScene {
   variant?: "plate" | "overlay";
 }
 
-export type CinematicScene = CinematicVideoScene | CinematicTitleScene;
+export interface CinematicStatScene extends CinematicBaseScene {
+  kind: "stat";
+  /** Headline number or value, e.g. "73%". */
+  value: string;
+  /** Short label under the value. */
+  label?: string;
+  /** Citation rendered as "Source: <name>". */
+  sourceName?: string;
+  accent?: string;
+  backgroundSrc?: string;
+  backgroundTrimBeforeSeconds?: number;
+  backgroundTrimAfterSeconds?: number;
+}
+
+export type CinematicScene =
+  | CinematicVideoScene
+  | CinematicTitleScene
+  | CinematicStatScene;
 
 export interface CinematicSoundtrack {
   src: string;

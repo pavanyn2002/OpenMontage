@@ -878,6 +878,7 @@ class VideoCompose(BaseTool):
         timeline_cursor = 0.0
         hard_transitions = {"cut", "none"}
         title_types = {"hero_title", "text_card", "title"}
+        stat_types = {"stat_card", "stat"}
 
         for index, cut in enumerate(cuts):
             try:
@@ -899,13 +900,25 @@ class VideoCompose(BaseTool):
                 "durationSeconds": duration,
             }
 
-            if cut_type in title_types or not source:
-                scene: dict[str, Any] = {
+            stat_value = cut.get("value")
+            if cut_type in stat_types and stat_value not in (None, ""):
+                # Cited number: big value, short label, "Source: <name>" line.
+                scene: dict[str, Any] = {**common, "kind": "stat", "value": str(stat_value)}
+                for field, prop in (("label", "label"), ("source_name", "sourceName")):
+                    if cut.get(field):
+                        scene[prop] = str(cut[field])
+                if source:
+                    scene["backgroundSrc"] = source
+                    scene["backgroundTrimBeforeSeconds"] = source_in
+                    scene["backgroundTrimAfterSeconds"] = source_out
+            elif cut_type in title_types or cut_type in stat_types or not source:
+                scene = {
                     **common,
                     "kind": "title",
                     "text": str(
                         cut.get("text")
                         or cut.get("title")
+                        or cut.get("label")
                         or cut.get("reason")
                         or scene_id
                     ),

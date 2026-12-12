@@ -61,6 +61,26 @@
             "type": "string",
             "description": "Backing color used behind this cut by composition runtimes"
           },
+          "type": {
+            "type": "string",
+            "description": "Cut kind for composition runtimes, e.g. text_card, hero_title, stat_card. Omit for plain footage."
+          },
+          "text": {
+            "type": "string",
+            "description": "On-screen line for text_card / hero_title cuts"
+          },
+          "value": {
+            "type": ["string", "number"],
+            "description": "stat_card: the headline number or value, e.g. \"73%\""
+          },
+          "label": {
+            "type": "string",
+            "description": "stat_card: short label under the value"
+          },
+          "source_name": {
+            "type": "string",
+            "description": "stat_card: citation shown as \"Source: <name>\""
+          },
           "reason": { "type": "string" }
         },
         "additionalProperties": false

@@ -12,7 +12,12 @@ import {
   useVideoConfig,
 } from "remotion";
 
-import { CinematicRendererProps, CinematicTone, CinematicVideoScene } from "./cinematic/types";
+import {
+  CinematicRendererProps,
+  CinematicScene,
+  CinematicTone,
+  CinematicVideoScene,
+} from "./cinematic/types";
 import {
   resolveSceneDurationFrames,
   resolveTrimAfterFrames,
@@ -387,6 +392,233 @@ const TitleCard: React.FC<{
   );
 };
 
+const STAT_TEXT = "#f6f4ee";
+const STAT_LABEL = "rgba(246,244,238,0.86)";
+const STAT_SOURCE = "rgba(246,244,238,0.7)";
+
+const StatCard: React.FC<{
+  value: string;
+  label?: string;
+  sourceName?: string;
+  accent: string;
+  intensity: number;
+  signalLineCount: number;
+  backgroundSrc?: string;
+  backgroundTrimBeforeSeconds?: number;
+  backgroundTrimAfterSeconds?: number;
+}> = ({
+  value,
+  label,
+  sourceName,
+  accent,
+  intensity,
+  signalLineCount,
+  backgroundSrc,
+  backgroundTrimBeforeSeconds,
+  backgroundTrimAfterSeconds,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, durationInFrames } = useVideoConfig();
+
+  // Value settles in first; label and citation follow a beat behind.
+  const valueIn = spring({
+    fps,
+    frame,
+    config: { damping: 20, stiffness: 90 },
+  });
+  const fadeUp = (delay: number) =>
+    interpolate(frame, [delay, delay + 16], [0, 1], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    });
+  const labelIn = fadeUp(8);
+  const sourceIn = fadeUp(16);
+  const exit = interpolate(
+    frame,
+    [durationInFrames - 14, durationInFrames],
+    [1, 0],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
+  const ruleGrow = interpolate(frame, [4, 26], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  const bgScale = interpolate(frame, [0, durationInFrames], [1.04, 1.1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  const bgTrimBefore =
+    backgroundTrimBeforeSeconds !== undefined
+      ? Math.round(backgroundTrimBeforeSeconds * fps)
+      : undefined;
+  const bgTrimAfter =
+    backgroundTrimAfterSeconds !== undefined
+      ? Math.round(backgroundTrimAfterSeconds * fps)
+      : undefined;
+
+  // A dimmed clip needs a heavier scrim than the empty plate to keep the
+  // near-white value and citation legible over bright footage.
+  const scrim = backgroundSrc
+    ? "radial-gradient(ellipse at 50% 46%, rgba(2,4,8,0.62) 0%, rgba(2,4,8,0.78) 62%, rgba(0,0,0,0.9) 100%)"
+    : "radial-gradient(ellipse at 50% 46%, rgba(8,14,22,0.78) 0%, rgba(2,4,8,0.92) 58%, rgba(0,0,0,1) 100%)";
+
+  return (
+    <AbsoluteFill
+      style={{
+        background: "#000",
+        justifyContent: "center",
+        alignItems: "center",
+      }}
+    >
+      {backgroundSrc ? (
+        <AbsoluteFill style={{ transform: `scale(${bgScale})`, opacity: 0.55 }}>
+          <OffthreadVideo
+            muted
+            src={resolveAsset(backgroundSrc)}
+            trimBefore={bgTrimBefore}
+            trimAfter={bgTrimAfter}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              filter: "contrast(1.05) saturate(0.6) brightness(0.5) blur(3px)",
+            }}
+          />
+        </AbsoluteFill>
+      ) : null}
+
+      <AbsoluteFill style={{ background: scrim }} />
+
+      <SignalTexture
+        accent={accent}
+        intensity={intensity * 0.5}
+        lineCount={signalLineCount}
+      />
+
+      <div
+        style={{
+          opacity: exit,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          textAlign: "center",
+          fontFamily,
+          color: STAT_TEXT,
+        }}
+      >
+        <div
+          style={{
+            opacity: valueIn,
+            transform: `translateY(${(1 - valueIn) * 28}px) scale(${0.94 + valueIn * 0.06})`,
+            fontSize: 176,
+            fontWeight: 700,
+            lineHeight: 1,
+            letterSpacing: "-0.02em",
+            fontVariantNumeric: "tabular-nums",
+            textShadow: "0 0 40px rgba(255,255,255,0.10), 0 2px 4px rgba(0,0,0,0.6)",
+          }}
+        >
+          {value}
+        </div>
+        <div
+          style={{
+            width: 220 * ruleGrow,
+            height: 2,
+            margin: "34px 0 30px",
+            background: accent,
+            boxShadow: `0 0 18px ${accent}`,
+            opacity: 0.8,
+          }}
+        />
+        {label ? (
+          <div
+            style={{
+              opacity: labelIn,
+              transform: `translateY(${(1 - labelIn) * 12}px)`,
+              maxWidth: 1180,
+              fontSize: 46,
+              fontWeight: 500,
+              lineHeight: 1.25,
+              letterSpacing: "0.02em",
+              color: STAT_LABEL,
+              textShadow: "0 1px 3px rgba(0,0,0,0.7)",
+            }}
+          >
+            {label}
+          </div>
+        ) : null}
+      </div>
+
+      {sourceName ? (
+        <div
+          style={{
+            position: "absolute",
+            bottom: 72,
+            left: 0,
+            right: 0,
+            textAlign: "center",
+            opacity: sourceIn * exit,
+            fontFamily,
+            fontSize: 26,
+            fontWeight: 400,
+            letterSpacing: "0.06em",
+            color: STAT_SOURCE,
+            textShadow: "0 1px 2px rgba(0,0,0,0.8)",
+          }}
+        >
+          {`Source: ${sourceName}`}
+        </div>
+      ) : null}
+    </AbsoluteFill>
+  );
+};
+
+const durationFramesFor = (scene: CinematicScene): number =>
+  scene.kind === "video"
+    ? resolveSceneDurationFrames(scene, FPS)
+    : Math.round(scene.durationSeconds * FPS);
+
+const SceneBody: React.FC<{
+  scene: CinematicScene;
+  titleFontSize: number;
+  titleWidth: number;
+  signalLineCount: number;
+}> = ({ scene, titleFontSize, titleWidth, signalLineCount }) => {
+  if (scene.kind === "video") {
+    return <SceneVideo scene={scene} />;
+  }
+  if (scene.kind === "stat") {
+    return (
+      <StatCard
+        value={scene.value}
+        label={scene.label}
+        sourceName={scene.sourceName}
+        accent={scene.accent ?? "#86d8ff"}
+        intensity={1}
+        signalLineCount={signalLineCount}
+        backgroundSrc={scene.backgroundSrc}
+        backgroundTrimBeforeSeconds={scene.backgroundTrimBeforeSeconds}
+        backgroundTrimAfterSeconds={scene.backgroundTrimAfterSeconds}
+      />
+    );
+  }
+  return (
+    <TitleCard
+      text={scene.text}
+      accent={scene.accent ?? "#86d8ff"}
+      intensity={scene.intensity ?? 1}
+      titleFontSize={titleFontSize}
+      titleWidth={titleWidth}
+      signalLineCount={signalLineCount}
+      backgroundSrc={scene.backgroundSrc}
+      backgroundTrimBeforeSeconds={scene.backgroundTrimBeforeSeconds}
+      backgroundTrimAfterSeconds={scene.backgroundTrimAfterSeconds}
+      variant={scene.variant}
+    />
+  );
+};
+
 export const Soundtrack: React.FC<{
   src: string;
   volume: number;
@@ -496,28 +728,14 @@ export const CinematicRenderer: React.FC<CinematicRendererProps> = ({
         <Sequence
           key={scene.id}
           from={Math.round(scene.startSeconds * FPS)}
-          durationInFrames={
-            scene.kind === "video"
-              ? resolveSceneDurationFrames(scene, FPS)
-              : Math.round(scene.durationSeconds * FPS)
-          }
+          durationInFrames={durationFramesFor(scene)}
         >
-          {scene.kind === "video" ? (
-            <SceneVideo scene={scene} />
-          ) : (
-            <TitleCard
-              text={scene.text}
-              accent={scene.accent ?? "#86d8ff"}
-              intensity={scene.intensity ?? 1}
-              titleFontSize={titleFontSize}
-              titleWidth={titleWidth}
-              signalLineCount={signalLineCount}
-              backgroundSrc={scene.backgroundSrc}
-              backgroundTrimBeforeSeconds={scene.backgroundTrimBeforeSeconds}
-              backgroundTrimAfterSeconds={scene.backgroundTrimAfterSeconds}
-              variant={scene.variant}
-            />
-          )}
+          <SceneBody
+            scene={scene}
+            titleFontSize={titleFontSize}
+            titleWidth={titleWidth}
+            signalLineCount={signalLineCount}
+          />
         </Sequence>
       ))}
       {/* Layer 4: TikTok-style captions */}
