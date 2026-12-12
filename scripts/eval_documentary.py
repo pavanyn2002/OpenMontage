@@ -39,11 +39,25 @@ def _signed(value: Optional[float]) -> str:
     return "-" if value is None else f"{value:+.2f}"
 
 
+def _overall_lines(card: dict[str, Any]) -> list[str]:
+    """The Overall line, labelled PARTIAL with its coverage when evidence is missing."""
+    line = f"Overall: {_format(card.get('overall'))} / 10"
+    if not card.get("partial") or card.get("overall") is None:
+        return [line]
+    coverage = card.get("coverage") or 0.0
+    unmeasured = ", ".join(card.get("unmeasured_scored") or []) or "-"
+    return [
+        f"{line}  PARTIAL: over {coverage:.0%} of weight, not measured: {unmeasured}",
+        f"         lower bound {_format(card.get('overall_lower_bound'))} / 10 "
+        "if the unmeasured metrics score 0",
+    ]
+
+
 def render_scorecard(card: dict[str, Any]) -> str:
     thresholds = card.get("thresholds", {})
     lines = [
         f"Documentary scorecard: {card.get('project_id')}",
-        f"Overall: {_format(card.get('overall'))} / 10",
+        *_overall_lines(card),
         "",
         f"{'metric':<28}{'value':>12}  {'gate':<12}{'result'}",
     ]
@@ -53,7 +67,7 @@ def render_scorecard(card: dict[str, Any]) -> str:
         result = "" if not gate or gate["passed"] is None else ("PASS" if gate["passed"] else "FAIL")
         lines.append(f"{name:<28}{_format(value):>12}  {gate_text:<12}{result}")
     if card.get("missing"):
-        lines += ["", "Not measured (artifact missing): " + ", ".join(card["missing"])]
+        lines += ["", "Not measured (artifact or field missing): " + ", ".join(card["missing"])]
     return "\n".join(lines)
 
 

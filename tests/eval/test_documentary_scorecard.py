@@ -523,3 +523,109 @@ def test_clip_match_uses_footage_match_clip_scale(project: Path, fake_probe) -> 
 
     assert result["thresholds"]["clip_match_mean"]["passed"] is True
     assert sc._subscores(result["metrics"])["clip_match_mean"] == pytest.approx((0.28 - 0.18) / (0.30 - 0.18))
+
+
+# ---------------------------------------------------------------- coverage (missing evidence)
+
+
+def _perfect_but_clip_unmeasured(project: Path, fake_probe) -> None:
+    _perfect_project(project, fake_probe)
+    manifest = _manifest(
+        [_asset("v1", "video", subtype="stock", duration_seconds=60.0)],  # no quality_score
+        narration_total_seconds=60.0,
+        footage_stats={"stock_seconds": 60.0, "generated_seconds": 0.0},
+    )
+    _checkpoint(project, "assets", {"asset_manifest": manifest}, "2026-01-01T00:20:00Z")
+
+
+def test_unmeasured_metric_marks_overall_partial(project: Path, fake_probe) -> None:
+    _perfect_but_clip_unmeasured(project, fake_probe)
+
+    result = score_project(project)
+
+    # overall keeps its meaning (renormalised over measured metrics) ...
+    assert result["overall"] == pytest.approx(10.0)
+    # ... but never travels without its coverage.
+    assert result["partial"] is True
+    assert result["measured_weight"] == pytest.approx(0.85)
+    assert result["total_weight"] == pytest.approx(1.0)
+    assert result["coverage"] == pytest.approx(0.85)
+    assert result["unmeasured_scored"] == ["clip_match_mean"]
+    assert result["overall_lower_bound"] == pytest.approx(8.5)
+
+
+def test_complete_scorecard_is_not_partial(project: Path, fake_probe) -> None:
+    _perfect_project(project, fake_probe)
+
+    result = score_project(project)
+
+    assert result["partial"] is False
+    assert result["coverage"] == pytest.approx(1.0)
+    assert result["unmeasured_scored"] == []
+    assert result["overall_lower_bound"] == pytest.approx(result["overall"])
+
+
+def test_empty_project_has_zero_coverage(project: Path, fake_probe) -> None:
+    result = score_project(project)
+
+    assert result["measured_weight"] == 0.0
+    assert result["coverage"] == 0.0
+    assert result["partial"] is True
+    assert result["overall_lower_bound"] is None
+    assert result["unmeasured_scored"] == list(sc.WEIGHTS)
+
+
+def test_lower_bound_counts_unmeasured_as_zero(project: Path, fake_probe) -> None:
+    _checkpoint(
+        project,
+        "fact_check",
+        {"fact_check_report": _fact_check(["supported", "corrected"])},
+        "2026-01-01T00:00:00Z",
+    )
+
+    result = score_project(project)
+
+    assert result["overall"] == pytest.approx(5.0)
+    assert result["overall_lower_bound"] == pytest.approx(10.0 * 0.25 * 0.5)
+    assert result["coverage"] == pytest.approx(0.25)
+
+
+def test_scorecard_keeps_existing_keys(project: Path, fake_probe) -> None:
+    result = score_project(project)
+
+    assert {"scorecard_version", "project_id", "project_dir", "metrics", "overall",
+            "weights", "thresholds", "missing"} <= set(result)
+
+
+def test_compare_reports_coverage_delta() -> None:
+    a = {"overall": 9.0, "measured_weight": 0.85, "metrics": {}}
+    b = {"overall": 8.0, "measured_weight": 1.0, "metrics": {}}
+
+    deltas = compare_scorecards(a, b)
+
+    assert deltas["measured_weight"]["delta"] == pytest.approx(0.15)
+    assert compare_scorecards({"overall": 1.0, "metrics": {}}, b)["measured_weight"]["a"] is None
+
+
+# ---------------------------------------------------------------- path resolution
+
+
+def test_repo_relative_render_path_resolves_from_any_cwd(
+    project: Path, fake_probe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pipelines record "projects/<id>/renders/final.mp4" (relative to the repo
+    # root). Scoring from another directory must still find the render.
+    fake_probe["final.mp4"] = 60.0
+    artifacts = _render_artifacts(project)
+    repo_relative = "projects/demo/renders/final.mp4"
+    artifacts["render_report"]["outputs"][0]["path"] = repo_relative
+    artifacts["final_review"]["output_path"] = repo_relative
+    _checkpoint(project, "compose", artifacts, "2026-01-01T00:00:00Z")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    metrics = score_project(project)["metrics"]
+
+    assert metrics["render_success"] is True
+    assert metrics["rendered_duration_seconds"] == pytest.approx(60.0)

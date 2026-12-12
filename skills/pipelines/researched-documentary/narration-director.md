@@ -24,6 +24,12 @@ Generate one section (the hook) with the selected voice. Listen to the transcrib
 output for that clip: check pace against the planned words per minute and look for
 punctuation read aloud ("dot", "dash", "slash"). Adjust voice settings once if needed.
 
+Names and acronyms the transcript garbles ("Ba" for Bach, "D and A" for DNA) go in
+`pronunciations: {"Bach": "Bahk", "Waldheim": "Vald-hime", "DNA": "D N A"}` on every
+`piper_tts` call (other providers ignore it for now), with `spell_acronyms: true`
+to letter-spell 2-4 letter all-caps tokens (NASA, NATO and Roman numerals excepted). The lexicon changes only
+what the engine hears (`lib/pronunciation.py`); the script text stays as written.
+
 ### 2. Generate Per Chapter
 
 Generate narration one chapter at a time

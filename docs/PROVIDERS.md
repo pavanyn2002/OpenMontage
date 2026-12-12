@@ -1606,6 +1606,7 @@ These tools require only FFmpeg or Python packages — no GPU, no API key.
 | **Math Animate** | `pip install manim` | ManimCE mathematical animations |
 | **Subtitle Gen** | No install needed | SRT/VTT subtitle file generation |
 | **Video Understand** | `pip install transformers torch` | CLIP/BLIP-2 visual analysis |
+| **Footage Match** (CLIP scoring) | `make install-clip` (CPU torch wheel, see `requirements-clip.txt`) | Clip and still relevance to the narration line |
 | **Talking Head** | Clone [SadTalker](https://github.com/OpenTalker/SadTalker) | Avatar animation from photo + audio |
 | **Lip Sync** | Clone [Wav2Lip](https://github.com/Rudrabha/Wav2Lip) | Audio-driven lip synchronization |
 

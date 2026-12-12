@@ -36,15 +36,28 @@ While it runs, find the music bed (step 5).
 
 Download the top candidates per slot, then score them all in one `footage_match`
 call with `rank: true`. Each candidate needs `clip_path`, `slot_id`, `narration`,
-`description`, `must_be_authentic` and `duration_seconds`. The tool checks in code for
+`description`, `must_be_authentic` and `duration_seconds`, plus the search result's
+`title` / `source_tags` when you have them. The tool checks in code for
 black, frozen, letterboxed, low-resolution and too-short clips. When CLIP is installed,
 it also scores each sampled frame against the description and the narration line.
 It returns a verdict (`accept` / `review` / `reject`), the frame image paths, and
 `best_by_slot`. Never use a `reject`. A `needs_slowdown` flag means the clip
 fills the slot only when slowed. Use it if it is the best match, and give the edit
-stage the speed from the flag. Record the pick's `clip_score` as the asset's
-`quality_score`. If `status` is `degraded` (no CLIP), every verdict is at best
-`review`, so the visual check below carries the decision.
+stage the speed from the flag. If `status` is `degraded` (no CLIP), every verdict is
+at best `review`, so the visual check below carries the decision. A
+`low_text_relevance` flag (with or without CLIP) means the source title/tags share no
+word with the line; CLIP is fooled by look-alikes (a studio logo over a starfield
+scored 0.26 for "Voyager in deep space"), so look at those frames first.
+
+Stills go through the same call: a `.jpg`/`.png`/`.webp` `clip_path` is scored from
+the image itself (no frames sampled, no length check) on the same scale.
+
+**`quality_score`** (asset_manifest, every `video` / `image` / `animation` asset):
+the pick's footage_match `clip_score`, the raw CLIP cosine (reject < 0.18, accept
+>= 0.22, strong ~0.30). Score stills and generated clips too, not just stock clips.
+Leave it out (never 0 or a guess) when the run was `degraded`: the scorecard's
+`clip_match_mean` averages it and reports the metric as not measured when no asset
+has one.
 
 Then look at the returned frames for the top pick in every slot. Reject a clip that
 **contradicts the narration**, even if it looks good or scored well:
@@ -70,7 +83,8 @@ Work down this ladder only for slots with no acceptable candidate:
 2. **Deeper search**: `corpus_builder` + `clip_search` for just those slots.
 3. **Slot `fallback` value** from the scene plan:
    - `still_image`: a real photograph or map from a free source via `image_selector`,
-     with license recorded; the edit adds slow movement.
+     with license recorded; the edit adds slow movement. Run the candidates through
+     `footage_match` like clips and record the pick's `clip_score` as `quality_score`.
    - `text_card`: no asset needed; the edit renders the key line as a title card.
    - `generated`: allowed only when `must_be_authentic` is false and the cap has room.
      Call `video_selector` with `operation: "text_to_video"`, the proposal's

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from lib.pronunciation import apply_pronunciations, validate_pronunciations
 from tools.base_tool import (
     BaseTool,
     Determinism,
@@ -113,6 +114,23 @@ class PiperTTS(BaseTool):
                 "default": 0.3,
             },
             "output_path": {"type": "string"},
+            "pronunciations": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": (
+                    "Word -> respelling applied whole-word to the text piper hears only, "
+                    'e.g. {"Bach": "Bahk", "Waldheim": "Vald-hime", "DNA": "D N A"}. '
+                    "Capitalised keys match case-sensitively; lowercase keys match any case."
+                ),
+            },
+            "spell_acronyms": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Letter-spell all-caps tokens of 2-4 letters (DNA -> D N A), except "
+                    "NASA, NATO, UNESCO and similar words and Roman numerals."
+                ),
+            },
         },
     }
 
@@ -120,7 +138,9 @@ class PiperTTS(BaseTool):
         cpu_cores=2, ram_mb=512, vram_mb=0, disk_mb=200, network_required=False
     )
     retry_policy = RetryPolicy(max_retries=1, retryable_errors=[])
-    idempotency_key_fields = ["text", "model", "speaker_id", "length_scale"]
+    idempotency_key_fields = [
+        "text", "model", "speaker_id", "length_scale", "pronunciations", "spell_acronyms",
+    ]
     side_effects = ["writes audio file to output_path"]
     user_visible_verification = ["Listen to generated audio for intelligibility"]
 
@@ -169,6 +189,11 @@ class PiperTTS(BaseTool):
         if self.get_status() != ToolStatus.AVAILABLE:
             return ToolResult(success=False, error="Piper TTS not available. " + self.install_instructions)
 
+        try:
+            validate_pronunciations(inputs.get("pronunciations"))
+        except ValueError as exc:
+            return ToolResult(success=False, error=str(exc))
+
         start = time.time()
         try:
             result = self._generate(inputs)
@@ -181,6 +206,12 @@ class PiperTTS(BaseTool):
     def _generate(self, inputs: dict[str, Any]) -> ToolResult:
         output_path = Path(inputs.get("output_path", "tts_output.wav"))
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        # Respell for the engine only; the script text stays the original.
+        spoken_text = apply_pronunciations(
+            inputs["text"],
+            inputs.get("pronunciations"),
+            spell_acronyms=bool(inputs.get("spell_acronyms", False)),
+        )
 
         proc = subprocess.run(
             [
@@ -192,7 +223,7 @@ class PiperTTS(BaseTool):
                 "--sentence-silence", str(inputs.get("sentence_silence", 0.3)),
                 "--output_file", str(output_path),
             ],
-            input=inputs["text"],
+            input=spoken_text,
             capture_output=True,
             text=True,
             # Both sides UTF-8: the Windows default (cp1252) turns accented text
@@ -207,16 +238,19 @@ class PiperTTS(BaseTool):
         if not output_path.exists():
             return ToolResult(success=False, error=f"Piper output file missing: {output_path}")
 
+        data: dict[str, Any] = {
+            "provider": self.provider,
+            "model": inputs.get("model", "en_US-lessac-medium"),
+            "speaker_id": inputs.get("speaker_id", 0),
+            "text_length": len(inputs["text"]),
+            "output": str(output_path),
+            "format": "wav",
+        }
+        if spoken_text != inputs["text"]:
+            data["spoken_text"] = spoken_text
         return ToolResult(
             success=True,
-            data={
-                "provider": self.provider,
-                "model": inputs.get("model", "en_US-lessac-medium"),
-                "speaker_id": inputs.get("speaker_id", 0),
-                "text_length": len(inputs["text"]),
-                "output": str(output_path),
-                "format": "wav",
-            },
+            data=data,
             artifacts=[str(output_path)],
             model=inputs.get("model", "en_US-lessac-medium"),
         )
