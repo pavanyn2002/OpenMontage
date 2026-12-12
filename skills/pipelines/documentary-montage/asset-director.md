@@ -147,8 +147,24 @@ direct_clip_search.execute({
 
 **Key parameters:**
 - `clips_per_query=3` is the sweet spot. Enough choice, fast download.
+  The tool searches every source first, ranks the pooled results by how
+  well their title/description/tags match the query, and downloads the
+  best ones, so source order no longer decides what you get.
 - Omit `sources` to search all available providers automatically.
 - Set `skip_existing=true` (default) to avoid re-downloading on retry.
+- `min_relevance` (default 0.35) drops results whose text does not match
+  the query (e.g. an unrelated studio logo). Lower it, or set 0, only when
+  a source's metadata is thin. Per query, `must_include: ["voyager"]`
+  forces a term, and `description` adds a small ranking bonus.
+- `max_file_mb` (default 150) skips any file over the cap before or while
+  downloading; skips are listed in `skipped_oversize`. 0 disables.
+- `search_only: true` returns the ranked `candidates` (thumbnail URLs,
+  scores, matched terms) without downloading. Use it for long shot lists:
+  review the contact sheet, then download only the chosen queries.
+- `timeout_seconds` (default 600) is shared fairly: each query gets at
+  most twice its share (floor 30 s), so check `query_reports` for
+  `budget_exhausted` and re-run those queries.
+- Each clip comes back with `relevance_score` and `matched_terms`.
 
 ### F2. Inspect Thumbnails
 
