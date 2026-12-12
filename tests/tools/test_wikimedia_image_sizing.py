@@ -190,6 +190,22 @@ def test_tiff_is_fetched_as_rendered_jpeg_thumbnail():
     )
 
 
+def test_served_width_comes_from_thumb_url_not_reported_thumbwidth():
+    # Live API: a 453px TIFF asked for at 1920 reports thumbwidth=1920 but
+    # serves the 330px step. The URL is the truth.
+    name = "Pale_dot.tif"
+    page = _image_page(name, width=453, height=614, mime="image/tiff",
+                       thumb_name=f"lossy-page1-330px-{name}.jpg",
+                       thumbwidth=1920, thumbheight=2602)
+
+    cand = _page_to_candidate(page, SearchFilters(kind="image"))
+
+    assert cand is not None
+    assert (cand.width, cand.height) == (330, 447)
+    assert cand.extra["fallback_urls"] == []
+    assert _page_to_candidate(page, SearchFilters(kind="image", min_width=1000)) is None
+
+
 def test_unrenderable_format_without_thumbnail_is_skipped():
     page = _image_page("Doc.pdf", width=2000, height=3000, mime="application/pdf")
     page["imageinfo"][0].pop("thumburl")

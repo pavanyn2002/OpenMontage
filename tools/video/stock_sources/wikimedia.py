@@ -321,6 +321,13 @@ def _is_thumb_url(url: str) -> bool:
     return "/thumb/" in urllib.parse.urlsplit(url).path
 
 
+def _thumb_url_width(url: str) -> int:
+    """The ``<N>px-`` step in a Commons thumbnail URL's file name (0 if none)."""
+    last = urllib.parse.urlsplit(url).path.rpartition("/")[2]
+    match = _THUMB_STEP_RE.search(last)
+    return int(match.group(2)) if match else 0
+
+
 def _resize_thumb_url(url: str, width: int) -> str:
     """Same Commons thumbnail at another standard width ('' if not a thumb URL)."""
     parts = urllib.parse.urlsplit(url)
@@ -365,8 +372,10 @@ def _image_rendition(
         thumb = _original_thumb_url(original, CONTACT_THUMB_WIDTH) if width > CONTACT_THUMB_WIDTH else ""
         return _Rendition(original, width, height, thumb or original, fallbacks)
     if _is_thumb_url(thumburl):
-        served_w = int(info.get("thumbwidth") or cap)
-        served_h = int(info.get("thumbheight") or 0) or _scaled_height(width, height, served_w)
+        # thumbwidth/thumbheight echo the request even when a smaller step is
+        # served (a 453px TIFF comes back as .../lossy-page1-330px-...).
+        served_w = _thumb_url_width(thumburl) or int(info.get("thumbwidth") or cap)
+        served_h = _scaled_height(width, height, served_w) or int(info.get("thumbheight") or 0)
         fallbacks = tuple(
             u for s in _fallback_steps(served_w) if (u := _resize_thumb_url(thumburl, s))
         )
