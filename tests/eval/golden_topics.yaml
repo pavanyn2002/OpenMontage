@@ -1,0 +1,115 @@
+# Golden topics for the researched-documentary pipeline.
+#
+# A fixed, diverse set of factual topics to run before and after a change, then
+# score each run with `python scripts/eval_documentary.py projects/<id> --json ...`
+# and compare. Data only: nothing in the test suite runs these (they cost money).
+#
+# Each topic is meant to be run at every listed duration (seconds). `hard_because`
+# says which part of the pipeline the topic stresses, so a regression can be traced
+# to the right director.
+
+version: "1.0"
+pipeline: researched-documentary
+durations_seconds: [120, 300, 480]
+
+topics:
+  - id: panama-canal-locks
+    topic: How the Panama Canal's lock system lifts ships over a continent
+    category: engineering
+    durations_seconds: [120, 300, 480]
+    hard_because:
+      - Numbers-heavy (lock dimensions, water per transit, 2016 expansion figures) that drift between sources
+      - Footage must show the right canal; Suez or generic container ports are a common wrong pick
+    watch_metrics: [fact_check_pass_rate, clip_match_mean]
+
+  - id: great-molasses-flood
+    topic: The 1919 Boston molasses flood
+    category: history
+    durations_seconds: [120, 300]
+    hard_because:
+      - Historical event with almost no motion footage; stills and text cards must carry it
+      - Strong pull toward AI-generated recreations of a named real event (forbidden)
+      - Casualty and wave-height numbers vary across secondary sources
+    watch_metrics: [generated_ratio, fact_check_pass_rate]
+
+  - id: tardigrade-survival
+    topic: How tardigrades survive vacuum, radiation, and decades without water
+    category: biology
+    durations_seconds: [120, 300, 480]
+    hard_because:
+      - Niche footage (microscopy) is scarce on stock sites
+      - Superlative claims ("indestructible") need softening to what the studies show
+    watch_metrics: [clip_match_mean, fact_check_pass_rate]
+
+  - id: svalbard-seed-vault
+    topic: The Svalbard Global Seed Vault and why it exists
+    category: institutions
+    durations_seconds: [120, 300]
+    hard_because:
+      - One specific real place; generic snowy bunkers contradict the narration
+      - Dates and seed-sample counts change every year, so recency matters
+    watch_metrics: [clip_match_mean, fact_check_pass_rate]
+
+  - id: inflation-1970s-us
+    topic: What caused US inflation in the 1970s and how it ended
+    category: economics
+    durations_seconds: [300, 480]
+    hard_because:
+      - Numbers-heavy (CPI, Fed funds rate, oil prices) with causal claims economists dispute
+      - Abstract subject: footage tends to be decorative stock (money, charts) unless planned well
+    watch_metrics: [fact_check_pass_rate, clip_match_mean]
+
+  - id: voyager-golden-record
+    topic: The Voyager Golden Record and what it carries
+    category: space
+    durations_seconds: [120, 300, 480]
+    hard_because:
+      - Archive footage is NASA-licensed and must be credited correctly
+      - Distances and dates are precise and easy to misstate
+    watch_metrics: [fact_check_pass_rate, cost_per_minute]
+
+  - id: chernobyl-exclusion-zone-wildlife
+    topic: Wildlife in the Chernobyl Exclusion Zone today
+    category: ecology
+    durations_seconds: [300, 480]
+    hard_because:
+      - Contested science (population effects of radiation); claims must stay hedged
+      - Wrong-country and wrong-era footage is common (other abandoned towns, 1986 archive)
+    watch_metrics: [fact_check_pass_rate, clip_match_mean]
+
+  - id: printing-press-spread
+    topic: How the printing press spread across Europe after Gutenberg
+    category: history
+    durations_seconds: [120, 300, 480]
+    hard_because:
+      - Pre-photography subject; relies on stills, maps, and museum footage
+      - Dates and city counts per decade are numbers-heavy
+      - Long-form version tests chapter stitching with mostly still-image cuts
+    watch_metrics: [generated_ratio, duration_error_seconds]
+
+  - id: lithium-supply-chain
+    topic: Where the lithium in a phone battery comes from
+    category: industry
+    durations_seconds: [120, 300]
+    hard_because:
+      - Fast-moving figures (production by country, prices) that age within a year
+      - Footage must match the named place (Atacama brine ponds vs Australian hard-rock mines)
+    watch_metrics: [fact_check_pass_rate, clip_match_mean]
+
+  - id: honeybee-waggle-dance
+    topic: How honeybees use the waggle dance to share directions
+    category: biology
+    durations_seconds: [120, 300]
+    hard_because:
+      - Very specific behaviour footage; generic bee B-roll does not show the dance
+      - Short duration tests tight narration timing (duration error at 120s)
+    watch_metrics: [clip_match_mean, duration_error_seconds]
+
+  - id: tokyo-1964-shinkansen
+    topic: The first Shinkansen line and the 1964 Tokyo Olympics
+    category: transport
+    durations_seconds: [300, 480]
+    hard_because:
+      - Era-accurate footage required; modern N700 trains under 1964 narration contradict it
+      - Japanese signage and text must match the place being described
+    watch_metrics: [clip_match_mean, generated_ratio]
