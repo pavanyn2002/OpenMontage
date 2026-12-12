@@ -84,11 +84,19 @@ class VideoCompose(BaseTool):
         "properties": {
             "operation": {
                 "type": "string",
-                "enum": ["compose", "render", "remotion_render", "burn_subtitles", "overlay", "encode"],
+                "enum": [
+                    "compose", "render", "render_chapters", "remotion_render",
+                    "burn_subtitles", "overlay", "encode",
+                ],
                 "description": (
                     "compose: low-level concat cuts + audio + subtitles. "
                     "render: high-level — resolves asset IDs, auto-routes to Remotion "
                     "for images/animations or FFmpeg for video-only. Preferred for compose-director. "
+                    "render_chapters: long films — renders each edit_decisions.metadata.chapters[] "
+                    "entry (first_cut..last_cut) via render to <output_dir>/chapters/<id>.mp4 "
+                    "without audio/subtitles, checks each duration (±0.5s), retries once, reuses "
+                    "unchanged chapters (chapters/manifest.json), then joins them on FFmpeg with "
+                    "audio_path, subtitle_path, scene_plan and script_text so the final review runs. "
                     "remotion_render: render via Remotion (Node.js). "
                     "burn_subtitles: burn subtitle file into existing video. "
                     "overlay: composite overlays onto base video. "
@@ -374,6 +382,8 @@ class VideoCompose(BaseTool):
                 result = self._compose(inputs)
             elif operation == "render":
                 result = self._render(inputs)
+            elif operation == "render_chapters":
+                result = self._render_chapters(inputs)
             elif operation == "remotion_render":
                 result = self._remotion_render(inputs)
             elif operation == "burn_subtitles":
@@ -1896,6 +1906,12 @@ class VideoCompose(BaseTool):
                 )
 
         return render_result
+
+    def _render_chapters(self, inputs: dict[str, Any]) -> ToolResult:
+        """Render chapter by chapter, then assemble. See tools/video/chapter_render.py."""
+        from tools.video import chapter_render
+
+        return chapter_render.run(self, inputs)
 
     def _render_via_hyperframes(
         self,
