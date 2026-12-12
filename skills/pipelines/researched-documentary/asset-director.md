@@ -18,8 +18,9 @@ accuracy checks and the fallback ladder.
 | Prior artifact | `asset_manifest` | Narration assets (keep them; append to this manifest) |
 | Prior artifact | `proposal_packet` | Fallback provider, generated-footage cap, music source |
 | Tool | `direct_clip_search` | Stock search + download + thumbnails |
+| Tool | `stock_image_search` | Keyless archival stills (NASA, Wikimedia Commons, LOC, Openverse, ...): ranked, downloaded, one contact sheet per slot |
 | Tool | `corpus_builder` + `clip_search` | Deeper search for stubborn slots |
-| Tool | `image_selector` | Free stills (Wikimedia, Unsplash) for the still-image fallback |
+| Tool | `image_selector` | Generated or keyed-provider stills when `stock_image_search` has nothing |
 | Tool | `video_selector` | AI-generated fallback clips |
 | Tool | `music_library`, `pixabay_music`, `freesound_music`, `music_gen` | Music bed |
 
@@ -31,6 +32,29 @@ Run `direct_clip_search` per chapter with all of the chapter's slot queries,
 `clips_per_query: 3`, `extract_thumbnails: true`, and filters matching the delivery
 profile (landscape, `min_width: 1280`, `min_duration` at least the slot length).
 While it runs, find the music bed (step 5).
+
+### 1b. Search Stills
+
+Archival stills with slow movement are the default look of a documentary: photographs,
+documents, maps and mission imagery often show the subject better than stock footage.
+Run `stock_image_search` (no API keys needed) for every slot that names a real thing,
+place, document or event, and for every `still_image` fallback, with all of the
+chapter's queries in one call:
+
+```json
+{ "output_dir": "projects/<id>/assets/stills",
+  "queries": [{ "query": "Voyager golden record cover", "slot_id": "s07",
+                "description": "gold-plated record cover with etched diagrams",
+                "must_include": ["record"] }],
+  "sources": ["nasa", "wikimedia", "loc", "openverse"],
+  "per_query": 6, "download_per_query": 2, "min_width": 1000, "max_width_px": 1920 }
+```
+
+Then **look at each `sheets/<slot_id>.jpg`** with the Read tool and pick by index; download
+more with `download_per_query` if the pick was not in the top two. Each candidate carries
+`provider`, `original_url`, `source_url`, `license` and `creator` for the asset manifest.
+Candidates whose metadata shares too few words with the query are dropped
+(`min_relevance`, default 0.34); lower it for a slot that comes back empty.
 
 ### 2. Look Before You Pick
 
@@ -69,8 +93,8 @@ Work down this ladder only for slots with no acceptable candidate:
 1. **Reword and re-search** once: more concrete nouns, synonyms, a wider shot.
 2. **Deeper search**: `corpus_builder` + `clip_search` for just those slots.
 3. **Slot `fallback` value** from the scene plan:
-   - `still_image`: a real photograph or map from a free source via `image_selector`,
-     with license recorded; the edit adds slow movement.
+   - `still_image`: a real photograph or map from a free source via `stock_image_search`
+     (step 1b), with license recorded; the edit adds slow movement.
    - `text_card`: no asset needed; the edit renders the key line as a title card.
    - `generated`: allowed only when `must_be_authentic` is false and the cap has room.
      Call `video_selector` with `operation: "text_to_video"`, the proposal's

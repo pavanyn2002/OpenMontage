@@ -60,6 +60,7 @@ Key capability families to look for in the output:
 | `analysis` | — | Mixed providers |
 | `character_animation` | — | Local character specs, SVG rigs, pose libraries, action timelines, previews, and QA |
 | `3d_world_generation` | — | Local semantic terrain, procedural scattering, explicit landmarks, diagnostics, and HyperFrames/Three.js fly-through workspaces |
+| `image_acquisition` | — | `stock_image_search`: keyless archival stills from the stock sources, ranked, with contact sheets and provenance |
 | `3d_asset_acquisition` | — | Rights-safe local GLTF/GLB catalogs and provenance |
 | `3d_asset_generation` | — | Atlas/fal/Meshy textured mesh generation and reconstruction for unique scene assets |
 | `3d_world_rendering` | — | Blender assembly and production rendering of detailed worlds |
@@ -306,7 +307,7 @@ Topic in, finished narrated documentary out, up to 10 minutes (beta). Only `prop
 | Fact-Check Director | `pipelines/researched-documentary/fact-check-director.md` | `fact_check` | Claim-by-claim verification against source text, verdicts, script corrections, `fact_check_report` |
 | Narration Director | `pipelines/researched-documentary/narration-director.md` | `narration` | Per-chapter TTS, word-level timings, transcript check before any picture work |
 | Scene Director | `pipelines/researched-documentary/scene-director.md` | `scene_plan` | Shots cut on narration timings, concrete stock queries, `must_be_authentic` flags, fallback per slot |
-| Asset Director | `pipelines/researched-documentary/asset-director.md` | `assets` | Stock search, thumbnail check against the narration, fallback ladder (re-search → still → text card → capped AI clip), music bed |
+| Asset Director | `pipelines/researched-documentary/asset-director.md` | `assets` | Stock search (`direct_clip_search` clips, `stock_image_search` archival stills), thumbnail check against the narration, fallback ladder (re-search → still → text card → capped AI clip), music bed |
 | Edit Director | `pipelines/researched-documentary/edit-director.md` | `edit` | Narration-exact cut list, chapters, music by asset id, AI-footage disclosure |
 | Compose Director | `pipelines/researched-documentary/compose-director.md` | `compose` | One narration+music mix, captions, chapter-by-chapter render and assembly, final review |
 

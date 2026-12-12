@@ -477,6 +477,7 @@ Key capability families to look for in the output:
 - **tts** — Text-to-speech providers. Route via `tts_selector`.
 - **video_generation** — Video generation providers (cloud, local GPU, stock). Route via `video_selector`.
 - **image_generation** — Image generation providers (cloud, local GPU, stock). Route via `image_selector`.
+- **image_acquisition** — Keyless archival stills (NASA, Wikimedia Commons, LOC, Openverse, ...) via `stock_image_search`: relevance-ranked, size-capped downloads, contact sheets, license provenance.
 - **music_generation** — Music and sound effect generation.
 - **video_post** — Composition, stitching, trimming (FFmpeg-based, always local).
 - **audio_processing** — Mixing, enhancement (FFmpeg-based, always local).
