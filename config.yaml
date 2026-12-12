@@ -6,9 +6,9 @@ llm:
   temperature: 0.7
   max_tokens: 4096
 
-budget:
-  mode: warn                     # observe | warn | cap
-  total_usd: 10.00
+budget:                          # enforced per project by lib/budget_guard.py
+  mode: warn                     # observe | warn | cap  (env OPENMONTAGE_BUDGET_MODE overrides)
+  total_usd: 10.00               # env OPENMONTAGE_BUDGET_USD overrides for one run
   reserve_pct: 0.10              # holdback for retries / cleanup
   single_action_approval_usd: 0.50
   require_approval_for_new_paid_tool: true

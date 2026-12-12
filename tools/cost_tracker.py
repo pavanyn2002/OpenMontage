@@ -10,6 +10,7 @@ Implements the budget governance rules from the spec:
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -57,11 +58,20 @@ class CostTracker:
         self.cost_log_path = cost_log_path
         self.entries: list[dict[str, Any]] = []
         self._approved_tools: set[str] = set()
+        # In-memory budget for this process only (e.g. an env override for one
+        # run). Calculations use it; the persisted log keeps budget_total_usd.
+        self.budget_override_usd: Optional[float] = None
 
         if cost_log_path and cost_log_path.exists():
             self._load()
 
     # ---- Budget calculations ----
+
+    @property
+    def effective_budget_usd(self) -> float:
+        if self.budget_override_usd is not None:
+            return self.budget_override_usd
+        return self.budget_total_usd
 
     @property
     def budget_reserved_usd(self) -> float:
@@ -81,12 +91,12 @@ class CostTracker:
 
     @property
     def budget_remaining_usd(self) -> float:
-        return self.budget_total_usd - self.budget_spent_usd - self.budget_reserved_usd
+        return self.effective_budget_usd - self.budget_spent_usd - self.budget_reserved_usd
 
     @property
     def usable_budget_usd(self) -> float:
         """Budget minus the reserve holdback."""
-        holdback = self.budget_total_usd * self.reserve_pct
+        holdback = self.effective_budget_usd * self.reserve_pct
         return max(0.0, self.budget_remaining_usd - holdback)
 
     def cost_snapshot(self) -> dict[str, float]:
@@ -180,6 +190,54 @@ class CostTracker:
         entry["reserved_usd"] = 0.0
         entry["timestamp"] = self._now()
         self._save()
+
+    def record_actual(self, tool: str, operation: str, actual_usd: float) -> str:
+        """Record spend that had no estimate up front (e.g. a live-quoted call)."""
+        entry_id = self._new_id()
+        self.entries.append({
+            "id": entry_id,
+            "tool": tool,
+            "operation": operation,
+            "status": EntryStatus.COMPLETED.value,
+            "estimated_usd": 0.0,
+            "reserved_usd": 0.0,
+            "actual_usd": round(actual_usd, 4),
+            "timestamp": self._now(),
+            "details": "unpriced call: recorded at reported cost",
+        })
+        self._save()
+        return entry_id
+
+    def annotate(self, entry_id: str, details: str) -> None:
+        """Attach a human-readable note to an entry."""
+        self._find(entry_id)["details"] = details
+        self._save()
+
+    def expire_reservations(self, max_age_seconds: float) -> int:
+        """Refund reservations older than ``max_age_seconds``.
+
+        A process killed mid-call (agent timeout, crash) never reconciles its
+        reservation; without expiry that budget stays locked forever.
+        Returns the number of reservations released.
+        """
+        now = datetime.now(timezone.utc)
+        expired = 0
+        for entry in self.entries:
+            if entry["status"] != EntryStatus.RESERVED.value:
+                continue
+            try:
+                reserved_at = datetime.fromisoformat(entry["timestamp"])
+            except (KeyError, ValueError):
+                continue
+            if (now - reserved_at).total_seconds() < max_age_seconds:
+                continue
+            entry["status"] = EntryStatus.REFUNDED.value
+            entry["reserved_usd"] = 0.0
+            entry["details"] = "reservation expired: the call never reported back"
+            expired += 1
+        if expired:
+            self._save()
+        return expired
 
     # ---- Reference-driven estimation ----
 
@@ -499,11 +557,21 @@ class CostTracker:
             "entries": self.entries,
         }
         self.cost_log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.cost_log_path, "w") as f:
-            json.dump(data, f, indent=2)
+        # Write to a sibling temp file and swap it in, so a process killed
+        # mid-write never leaves a truncated cost log behind.
+        temp_path = self.cost_log_path.with_name(
+            f".{self.cost_log_path.name}.{uuid.uuid4().hex[:8]}.tmp"
+        )
+        try:
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.replace(temp_path, self.cost_log_path)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
 
     def _load(self) -> None:
-        with open(self.cost_log_path) as f:  # type: ignore[arg-type]
+        with open(self.cost_log_path, encoding="utf-8") as f:  # type: ignore[arg-type]
             data = json.load(f)
         self.entries = data.get("entries", [])
         self.budget_total_usd = data.get("budget_total_usd", self.budget_total_usd)

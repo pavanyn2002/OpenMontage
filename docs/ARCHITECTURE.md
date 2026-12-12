@@ -308,7 +308,20 @@ Checkpoints persist pipeline state as JSON in the project's `pipeline/` director
 
 ## Budget Governance
 
-The `CostTracker` enforces spending controls across the pipeline.
+The `CostTracker` enforces spending controls across the pipeline. `lib/budget_guard.py`
+wraps every tool's `execute()` (via `BaseTool.__init_subclass__`), so each paid call
+(API or hybrid runtime) that can be attributed to a project under `projects/` is metered
+automatically — no agent cooperation needed. Only the outermost metered call is
+metered, so a selector delegating to a provider counts once. Cache hits are free.
+Rank, status (`query`/`cancel`), and dry-run calls spend nothing and are not metered.
+
+A project keeps the `budget.total_usd` it was created with (stored in its cost log).
+`OPENMONTAGE_BUDGET_USD` and `OPENMONTAGE_BUDGET_MODE` override total and mode for the
+current process only — the override is never written to the log — which is how an
+unattended run sets a hard ceiling. Reservations from calls that never reported back
+(killed process) are released after 6 hours. If the cost log cannot be read, paid calls
+are refused in `cap` mode and run unmetered otherwise; a failure to record spend after
+a call is reported in the result's `budget_ledger_error`, never by losing the result.
 
 ### Lifecycle
 
@@ -334,6 +347,12 @@ reconcile(entry_id, $)     # records actual spend
 - **Single-action approval threshold** (default: $0.50) — pause for approval above this
 - **New paid tool approval** — first-time use of any paid tool requires confirmation
 - Persists to `cost_log.json` per project
+
+The two approval controls are applied by the agent through the checkpoint protocol; the
+runtime guard enforces money only (it never raises an approval prompt mid-run). A paid
+call that succeeds but reports `cost_usd` of 0 is charged its estimate. A call whose
+price needs a live quote runs unpriced, is recorded at its reported cost, and is refused
+in `cap` mode once the budget is used up.
 
 ---
 

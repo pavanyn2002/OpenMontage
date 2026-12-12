@@ -416,9 +416,13 @@ class BaseTool(ABC):
         super().__init_subclass__(**kwargs)
         impl = cls.__dict__.get("execute")
         if impl is not None and not getattr(impl, "__isabstractmethod__", False):
-            # Cache is outermost: a hit skips both the live call and its event
-            # emission. Instrumentation wraps the raw implementation beneath it.
-            cls.execute = _cache_execute(_instrument_execute(impl))
+            from lib.budget_guard import budget_execute
+
+            # Cache is outermost: a hit is free, so it skips the budget guard,
+            # the live call and its event emission. The budget guard meters
+            # every paid call that reaches a provider. Instrumentation wraps
+            # the raw implementation beneath both.
+            cls.execute = _cache_execute(budget_execute(_instrument_execute(impl)))
 
     # --- Identity (override in subclasses) ---
     name: str = ""
