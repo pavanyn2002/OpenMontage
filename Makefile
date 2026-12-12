@@ -9,7 +9,7 @@ PIP = "$(RUN_PYTHON)" -m pip
 
 .DEFAULT_GOAL := setup
 
-.PHONY: setup install install-dev install-gpu bootstrap test test-contracts lint clean preflight demo demo-list hyperframes-doctor hyperframes-warm venv ensure-venv
+.PHONY: setup install install-dev install-gpu install-clip bootstrap test test-contracts lint clean preflight demo demo-list hyperframes-doctor hyperframes-warm venv ensure-venv
 
 # ---- Virtual environment ----
 
@@ -80,6 +80,7 @@ setup: bootstrap
 	@echo "Done! Open this project in your AI coding assistant and start creating."
 	@echo "  Optional: add API keys to .env to unlock cloud providers."
 	@echo "  Optional: run 'make install-gpu' if you have an NVIDIA GPU."
+	@echo "  Optional: run 'make install-clip' for CLIP footage scoring on CPU."
 	@echo "  Optional: run 'make hyperframes-doctor' to fully validate the HyperFrames runtime."
 	@echo "  Optional: run 'make hyperframes-warm' anytime to refresh the npx cache to the latest hyperframes version."
 
@@ -94,6 +95,10 @@ install-dev: bootstrap
 install-gpu: bootstrap
 	$(PIP) install -r requirements-gpu.txt
 	$(PIP) install diffusers transformers accelerate
+
+# CLIP scoring for footage_match (CPU torch wheel; no GPU needed).
+install-clip: bootstrap
+	$(PIP) install -r requirements-clip.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
 # ---- Testing ----
 

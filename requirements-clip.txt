@@ -1,0 +1,13 @@
+# OpenMontage - Optional CLIP scoring (footage_match, clip_search, corpus_builder)
+# Not needed for anything else; without it footage_match runs heuristics plus a
+# metadata text check and never accepts a clip on its own.
+#
+# The CPU torch wheel is enough (ViT-B/32 scores an image in ~0.2s on CPU) and is
+# ~10x smaller than the default CUDA wheel. Install with:
+#   pip install -r requirements-clip.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# or with uv (two steps, so only torch comes from the PyTorch index):
+#   uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   uv pip install -r requirements-clip.txt
+# With an NVIDIA GPU, use requirements-gpu.txt for torch instead.
+torch>=2.0
+transformers>=4.40

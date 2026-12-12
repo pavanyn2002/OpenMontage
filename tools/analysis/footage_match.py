@@ -1,7 +1,9 @@
 """Footage match: score stock-footage candidates against their shot-list slot.
 
-For each candidate clip the tool samples a few frames, runs cheap
-deterministic checks, and (when CLIP is installed) measures how well the
+A candidate is a video clip or a still image (by extension: jpg, jpeg, png,
+webp, bmp, tif, tiff). For a clip the tool samples a few frames; a still is
+its own single frame and is scored from the image file directly (nothing is
+extracted). Then it runs cheap deterministic checks, and (when CLIP is installed) measures how well the
 frames show the slot description and the narration line. It returns a
 verdict per clip plus the frame paths, so the agent can look at the frames
 and do the part no embedding can: the contradiction check (wrong place, era,
@@ -28,12 +30,16 @@ Verdict, first match wins:
 - ``clip_score < reject_below`` (default 0.18)       -> ``reject``
 - ``clip_score < threshold`` (default 0.22, the corpus pipeline's
   acceptable-match floor)                            -> ``review``
-- any ``review``-severity flag (frozen, letterbox, pillarbox, low resolution)
-                                                     -> ``review``
+- any ``review``-severity flag (frozen, letterbox, pillarbox, low resolution,
+  needs_slowdown, low_text_relevance)                -> ``review``
 - otherwise                                          -> ``accept``
 
 ``accept`` never replaces looking at the frames; it only means the clip is
 worth looking at first.
+
+Stills get the same CLIP scale and thresholds as clips. Length checks
+(``too_short``, ``needs_slowdown``) and the motion check (``frozen``) apply
+to video only: a still has no length, and the edit animates it.
 
 Degraded mode
 -------------
@@ -44,6 +50,16 @@ be ``accept`` (best case ``review``). ``get_status()`` stays AVAILABLE because
 the heuristics and frame extraction need only ffmpeg, Pillow and numpy;
 ``get_info()["operation_statuses"]`` reports whether ``clip_scoring`` is
 available.
+
+Degraded mode is not blind to obvious junk: when a candidate carries source
+metadata (``title``, ``source_tags``, ``source_description`` as returned by
+the stock search; ``description`` is the slot brief, not metadata) and no
+CLIP score was computed, ``text_relevance`` compares its content words with
+the slot narration + description. No shared word adds a ``review``-severity
+``low_text_relevance`` flag (a studio-logo clip titled "Skydance Animation"
+under a Voyager launch line). It never rejects: titles are often terse or
+generic, so the frames still decide. With CLIP the overlap is reported in
+``text_relevance`` but not flagged, since CLIP measured the pixels.
 """
 
 from __future__ import annotations
@@ -89,6 +105,21 @@ MOTION_THUMB = (64, 36)
 MATTE_THUMB_WIDTH = 160
 
 VERDICT_ORDER = {"accept": 0, "review": 1, "reject": 2}
+
+IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"})
+
+# --- Text relevance (degraded-mode metadata check) ---
+METADATA_FIELDS = ("title", "source_tags", "source_description")
+MIN_TOKEN_LENGTH = 3
+MIN_STEM_LENGTH = 4
+STEM_SUFFIXES = ("ing", "es", "ed", "s")
+STOPWORDS = frozenset("""
+    the and for from with into onto toward towards over under its his her their this
+    that these those was were are been has had have not than then there here which who
+    whom what when where while also more most very just only about after before between
+    during our you your they them will would can could video clip footage stock free
+    image photo
+""".split())
 
 AGENT_CHECK = (
     "Open the returned frames and reject any clip that contradicts its narration "
@@ -231,6 +262,48 @@ def analyze_frames(frame_paths: Sequence[str]) -> tuple[list[dict], dict[str, An
     return flags, metrics
 
 
+def _content_words(text: str) -> set[str]:
+    """Lowercase content-word stems: no stopwords, digits or very short tokens."""
+    words = set()
+    for token in re.findall(r"[a-z0-9]+", text.lower()):
+        if len(token) < MIN_TOKEN_LENGTH or token.isdigit() or token in STOPWORDS:
+            continue
+        for suffix in STEM_SUFFIXES:
+            if token.endswith(suffix) and len(token) - len(suffix) >= MIN_STEM_LENGTH:
+                token = token[: -len(suffix)]
+                break
+        words.add(token)
+    return words
+
+
+def text_relevance(metadata: str, slot_text: str) -> Optional[dict[str, Any]]:
+    """Share of the metadata's content words that also appear in the slot text.
+
+    Returns ``{"score", "matched"}`` (score in [0, 1]), or None when either
+    side has no content words to compare.
+    """
+    meta, slot = _content_words(metadata), _content_words(slot_text)
+    if not meta or not slot:
+        return None
+    matched = sorted(meta & slot)
+    return {"score": round(len(matched) / len(meta), 4), "matched": matched}
+
+
+def _metadata_text(cand: dict) -> str:
+    parts = []
+    for key in METADATA_FIELDS:
+        value = cand.get(key)
+        if isinstance(value, (list, tuple)):
+            parts.extend(str(v) for v in value)
+        elif value:
+            parts.append(str(value))
+    return " ".join(parts)
+
+
+def _is_image(path: Path) -> bool:
+    return path.suffix.lower() in IMAGE_EXTENSIONS
+
+
 def _sort_key(entry: dict) -> tuple:
     score = entry["clip_score"]
     return (VERDICT_ORDER[entry["verdict"]], -(score if score is not None else -1.0))
@@ -288,8 +361,10 @@ class FootageMatch(BaseTool):
     dependencies = ["cmd:ffmpeg", "cmd:ffprobe", "python:numpy", "python:PIL"]
     install_instructions = (
         "Install FFmpeg: https://ffmpeg.org/download.html\n"
-        "Optional, for CLIP scoring: pip install transformers torch "
-        "(without them the tool runs heuristics only)."
+        "Optional, for CLIP scoring (CPU wheel is enough):\n"
+        "  pip install -r requirements-clip.txt "
+        "--extra-index-url https://download.pytorch.org/whl/cpu\n"
+        "(without them the tool runs heuristics plus a metadata text check)."
     )
     agent_skills = ["ffmpeg"]
 
@@ -305,6 +380,7 @@ class FootageMatch(BaseTool):
     }
     best_for = [
         "checking stock-footage candidates against a shot-list slot before picking",
+        "scoring still images (archival photos, maps) against their narration line",
         "ranking several candidates for one slot",
         "catching black, frozen, letterboxed, low-res or too-short clips",
     ]
@@ -324,14 +400,31 @@ class FootageMatch(BaseTool):
                     "type": "object",
                     "required": ["clip_path", "slot_id"],
                     "properties": {
-                        "clip_path": {"type": "string"},
+                        "clip_path": {
+                            "type": "string",
+                            "description": "Video clip or still image (jpg/png/webp/...).",
+                        },
                         "slot_id": {"type": "string"},
                         "narration": {"type": "string"},
                         "description": {"type": "string"},
                         "must_be_authentic": {"type": "boolean"},
                         "duration_seconds": {
                             "type": "number",
-                            "description": "Slot length; a shorter clip is rejected.",
+                            "description": "Slot length; a shorter clip is rejected "
+                                           "(video only; stills have no length).",
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "Source title, for the degraded-mode text check.",
+                        },
+                        "source_tags": {
+                            "type": ["string", "array"],
+                            "items": {"type": "string"},
+                            "description": "Source tags (direct_clip_search source_tags).",
+                        },
+                        "source_description": {
+                            "type": "string",
+                            "description": "Source page description (not the slot brief).",
                         },
                     },
                 },
@@ -373,7 +466,7 @@ class FootageMatch(BaseTool):
     }
 
     resource_profile = ResourceProfile(cpu_cores=1, ram_mb=1024, vram_mb=0, disk_mb=100)
-    side_effects = ["writes sampled frame images under output_dir"]
+    side_effects = ["writes sampled frame images under output_dir (videos only)"]
     user_visible_verification = [
         "Open each result's frames and check for contradictions with the narration",
     ]
@@ -450,6 +543,7 @@ class FootageMatch(BaseTool):
         entry: dict[str, Any] = {
             "slot_id": cand["slot_id"],
             "clip_path": str(path),
+            "media_type": "image" if _is_image(path) else "video",
             "must_be_authentic": bool(cand.get("must_be_authentic", False)),
             "clip_score": None,
             "description_score": None,
@@ -459,11 +553,14 @@ class FootageMatch(BaseTool):
             "flags": [],
             "probe": None,
             "metrics": {},
+            "text_relevance": None,
         }
-        flags, frames = self._screen(path, cand, frame_dir, settings, entry)
+        screen = self._screen_image if entry["media_type"] == "image" else self._screen
+        flags, frames = screen(path, cand, frame_dir, settings, entry)
         entry["frames"] = frames
         if clip["enabled"] and frames:
             self._score(entry, cand, settings, clip)
+        flags += self._text_check(entry, cand)
         verdict, reasons = decide_verdict(
             entry["clip_score"], flags, settings["threshold"], settings["reject_below"])
         if entry["must_be_authentic"]:
@@ -482,18 +579,54 @@ class FootageMatch(BaseTool):
             return [_flag("unreadable", "reject", f"ffprobe failed: {exc}")], []
         entry["probe"] = probe
 
-        flags: list[dict] = []
-        short_side = min(probe["width"], probe["height"])
-        if short_side < settings["min_short_side"]:
-            flags.append(_flag("low_resolution", "review",
-                               f"{probe['width']}x{probe['height']} is below "
-                               f"{settings['min_short_side']}px on the short side"))
+        flags = self._resolution_flags(probe["width"], probe["height"], settings)
         flags += _length_flags(probe["duration"], cand.get("duration_seconds"))
 
         frames = self._sample(path, frame_dir, probe["duration"], settings["frames_per_clip"])
         frame_flags, metrics = analyze_frames([f["path"] for f in frames])
         entry["metrics"] = metrics
         return flags + frame_flags, frames
+
+    def _screen_image(self, path: Path, cand: dict, frame_dir: Path, settings: dict,
+                      entry: dict) -> tuple[list[dict], list[dict]]:
+        """A still is its own single frame: no sampling, no length or motion checks."""
+        from PIL import Image
+
+        if not path.is_file():
+            return [_flag("missing_file", "reject", f"file not found: {path}")], []
+        try:
+            with Image.open(path) as img:
+                img.verify()
+            with Image.open(path) as img:
+                width, height = img.size
+        except Exception as exc:  # PIL raises many types for corrupt files
+            return [_flag("unreadable", "reject", f"image could not be read: {exc}")], []
+        entry["probe"] = {"width": width, "height": height, "duration": None}
+
+        flags = self._resolution_flags(width, height, settings)
+        frames = [{"path": str(path), "timestamp_seconds": None, "index": 0}]
+        frame_flags, metrics = analyze_frames([str(path)])
+        entry["metrics"] = metrics
+        return flags + frame_flags, frames
+
+    @staticmethod
+    def _resolution_flags(width: int, height: int, settings: dict) -> list[dict]:
+        if min(width, height) >= settings["min_short_side"]:
+            return []
+        return [_flag("low_resolution", "review",
+                      f"{width}x{height} is below {settings['min_short_side']}px on the short side")]
+
+    @staticmethod
+    def _text_check(entry: dict, cand: dict) -> list[dict]:
+        """Record metadata/slot word overlap; flag none only when CLIP did not score."""
+        slot_text = " ".join((cand.get(k) or "") for k in ("narration", "description"))
+        relevance = text_relevance(_metadata_text(cand), slot_text)
+        entry["text_relevance"] = relevance
+        if relevance is None or relevance["score"] > 0 or entry["clip_score"] is not None:
+            return []
+        return [_flag("low_text_relevance", "review",
+                      "source metadata (title/tags) shares no words with the narration "
+                      "or description; check the frames show the right subject")]
 
     def _probe(self, path: Path) -> dict[str, Any]:
         out = self.run_command([

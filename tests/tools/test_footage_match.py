@@ -339,3 +339,166 @@ def test_rank_mode_puts_rejects_last_and_best_none_when_all_rejected(tmp_path, c
     s1 = [e for e in data["results"] if e["slot_id"] == "s1"]
     assert Path(s1[0]["clip_path"]).stem == "moving"
     assert data["best_by_slot"]["s2"] is None
+
+
+# ---------------------------------------------------------------------------
+# Still images: scored from the image itself, no frame sampling
+# ---------------------------------------------------------------------------
+
+def _still(path: Path, size=(1280, 720), color=None) -> Path:
+    from PIL import Image
+
+    if color is None:
+        rng = np.random.default_rng(len(path.name))
+        pixels = rng.integers(40, 255, size=(size[1], size[0], 3), dtype=np.uint8)
+        img = Image.fromarray(pixels)
+    else:
+        img = Image.new("RGB", size, color)
+    img.save(path)
+    return path
+
+
+@pytest.fixture
+def mock_clip_by_name(monkeypatch):
+    """Fake embedders keyed by image file name: name -> (desc_sim, narr_sim)."""
+    sims: dict[str, tuple[float, float]] = {}
+    seen: list[str] = []
+
+    def fake_texts(texts):
+        return np.stack([_unit(0) if t == DESC else _unit(1) for t in texts])
+
+    def fake_images(paths):
+        seen.extend(str(p) for p in paths)
+        return np.stack([_frame_vec(*sims[Path(p).name]) for p in paths])
+
+    monkeypatch.setattr(fm, "_clip_available", lambda: True)
+    monkeypatch.setattr(fm, "_embed_texts", fake_texts)
+    monkeypatch.setattr(fm, "_embed_images", fake_images)
+    sims["__seen__"] = seen  # type: ignore[assignment]
+    return sims
+
+
+def test_still_image_is_scored_directly(tmp_path, mock_clip_by_name):
+    image = _still(tmp_path / "ch1_shot03.jpg")
+    mock_clip_by_name["ch1_shot03.jpg"] = (0.30, 0.20)
+
+    data = _run(tmp_path, [_cand(image, duration_seconds=12.0)])
+    entry = data["results"][0]
+
+    assert entry["media_type"] == "image"
+    assert entry["frames"] == [
+        {"path": str(image), "timestamp_seconds": None, "index": 0,
+         "description_score": pytest.approx(0.30, abs=1e-3),
+         "narration_score": pytest.approx(0.20, abs=1e-3),
+         "combined_score": pytest.approx(0.27, abs=1e-3)}
+    ]
+    assert mock_clip_by_name["__seen__"] == [str(image)]
+    assert entry["clip_score"] == pytest.approx(0.27, abs=1e-3)
+    assert entry["probe"] == {"width": 1280, "height": 720, "duration": None}
+    # A still has no length: duration/slowdown checks are video-only.
+    assert not _codes(entry) & {"too_short", "needs_slowdown", "frozen"}
+    assert entry["verdict"] == "accept"
+    assert not (tmp_path / "frames").exists() or not any((tmp_path / "frames").rglob("*.jpg"))
+
+
+def test_still_image_uses_same_clip_bands(tmp_path, mock_clip_by_name):
+    images = [_still(tmp_path / f"{name}.png") for name in ("good", "meh", "bad")]
+    for image, sim in zip(images, (0.30, 0.20, 0.10)):
+        mock_clip_by_name[image.name] = (sim, sim)
+
+    data = _run(tmp_path, [_cand(i) for i in images])
+
+    assert [e["verdict"] for e in data["results"]] == ["accept", "review", "reject"]
+
+
+def test_black_still_rejected_and_small_still_flagged(tmp_path, no_clip):
+    black = _still(tmp_path / "black.jpg", color=(0, 0, 0))
+    tiny = _still(tmp_path / "tiny.jpg", size=(160, 90))
+
+    results = _run(tmp_path, [_cand(black), _cand(tiny)])["results"]
+
+    assert results[0]["verdict"] == "reject" and "black" in _codes(results[0])
+    assert "low_resolution" in _codes(results[1])
+    assert results[1]["media_type"] == "image"
+
+
+def test_unreadable_still_is_rejected(tmp_path, no_clip):
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"not an image")
+
+    entry = _run(tmp_path, [_cand(broken)])["results"][0]
+
+    assert entry["verdict"] == "reject"
+    assert "unreadable" in _codes(entry)
+
+
+def test_video_candidate_reports_media_type(tmp_path, clips, no_clip):
+    entry = _run(tmp_path, [_cand(clips["moving"])])["results"][0]
+
+    assert entry["media_type"] == "video"
+
+
+# ---------------------------------------------------------------------------
+# Degraded mode: text relevance of the source metadata
+# ---------------------------------------------------------------------------
+
+VOYAGER_NARR = "In 1977 a Titan rocket launched Voyager 1 toward the outer planets."
+VOYAGER_DESC = "Titan IIIE rocket lifting off from Cape Canaveral, 1977"
+
+
+def _voyager(path: Path, **meta) -> dict:
+    return {"clip_path": str(path), "slot_id": "ch1_shot01",
+            "narration": VOYAGER_NARR, "description": VOYAGER_DESC, **meta}
+
+
+def test_text_relevance_helper():
+    junk = fm.text_relevance(
+        "Skydance Animation Skydance Media Paramount Pictures 2024 High Tone",
+        f"{VOYAGER_NARR} {VOYAGER_DESC}")
+    good = fm.text_relevance("Voyager launches aboard a Titan rocket",
+                             f"{VOYAGER_NARR} {VOYAGER_DESC}")
+
+    assert junk["score"] == 0.0 and junk["matched"] == []
+    assert good["score"] > 0.0
+    assert {"voyager", "titan", "rocket", "launch"} <= set(good["matched"])
+
+
+def test_degraded_mode_flags_irrelevant_metadata_but_keeps_review(tmp_path, clips, no_clip):
+    entry = _run(tmp_path, [_voyager(
+        clips["moving"],
+        title="Skydance Animation / Skydance Media / Paramount Pictures (2024) [High Tone]",
+        source_tags=["logo", "studio", "ident"],
+    )])["results"][0]
+
+    assert "low_text_relevance" in _codes(entry)
+    assert entry["verdict"] == "review"
+    assert entry["text_relevance"]["score"] == 0.0
+    assert any("metadata" in r for r in entry["reasons"])
+
+
+def test_degraded_mode_relevant_metadata_is_not_flagged(tmp_path, clips, no_clip):
+    entry = _run(tmp_path, [_voyager(
+        clips["moving"], source_tags="NASA Voyager 1 launch Titan Centaur rocket 1977")]
+    )["results"][0]
+
+    assert "low_text_relevance" not in _codes(entry)
+    assert entry["text_relevance"]["score"] > 0.0
+
+
+def test_degraded_mode_without_metadata_has_no_text_check(tmp_path, clips, no_clip):
+    entry = _run(tmp_path, [_voyager(clips["moving"])])["results"][0]
+
+    assert entry["text_relevance"] is None
+    assert "low_text_relevance" not in _codes(entry)
+
+
+def test_clip_mode_reports_text_relevance_without_flag(tmp_path, mock_clip_by_name):
+    image = _still(tmp_path / "logo.jpg")
+    mock_clip_by_name["logo.jpg"] = (0.30, 0.30)
+    cand = {**_cand(image), "title": "Paramount studio logo"}
+
+    entry = _run(tmp_path, [cand])["results"][0]
+
+    assert entry["text_relevance"]["score"] == 0.0
+    assert "low_text_relevance" not in _codes(entry)  # CLIP measured the pixels
+    assert entry["verdict"] == "accept"
