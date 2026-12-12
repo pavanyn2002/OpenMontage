@@ -33,8 +33,19 @@ script.
 
 ### 3. Time It
 
-Run `transcriber` on each chapter file. Save the combined word timings, offset by
-each chapter's start time, to `projects/<id>/assets/narration/timing.json`:
+Get word timings per chapter. If the TTS provider returned timestamps (`tts_selector`
+with `timestamps: true`), parse them with `lib.narration_timing.words_from_tts_timestamps`.
+Otherwise run `transcriber` and use `words_from_transcriber`. Then merge in code, not
+by hand:
+
+```python
+from lib.narration_timing import ChapterAudio, merge_chapters
+timing = merge_chapters([ChapterAudio(id="ch1", duration=71.4, words=tuple(words_ch1), path="..."), ...])
+timing.write("projects/<id>/assets/narration/timing.json")
+```
+
+`merge_chapters` offsets each chapter by the total length of the chapters before it.
+The file it writes has this shape:
 
 ```json
 { "chapters": [{ "id": "ch1", "start": 0.0, "end": 71.4, "path": "..." }],

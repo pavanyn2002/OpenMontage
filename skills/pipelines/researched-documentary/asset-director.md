@@ -34,9 +34,18 @@ While it runs, find the music bed (step 5).
 
 ### 2. Look Before You Pick
 
-For every slot, look at the candidate thumbnails and pick the clip that shows the
-slot description. Reject a clip that **contradicts the narration**, even if it looks
-good:
+Download the top candidates per slot, then score them all in one `footage_match`
+call with `rank: true`. Each candidate needs `clip_path`, `slot_id`, `narration`,
+`description`, `must_be_authentic` and `duration_seconds`. The tool checks in code for
+black, frozen, letterboxed, low-resolution and too-short clips. When CLIP is installed,
+it also scores each sampled frame against the description and the narration line.
+It returns a verdict (`accept` / `review` / `reject`), the frame image paths, and
+`best_by_slot`. Never use a `reject`. Record the pick's `clip_score` as the asset's
+`quality_score`. If `status` is `degraded` (no CLIP), every verdict is at best
+`review`, so the visual check below carries the decision.
+
+Then look at the returned frames for the top pick in every slot. Reject a clip that
+**contradicts the narration**, even if it looks good or scored well:
 
 - wrong place (a different city skyline, a different country's flag or signage),
 - wrong era (modern cars under a 1950s claim),
@@ -47,6 +56,11 @@ Record a one-line reason for each pick in `generation_summary`. No clip may fill
 slots.
 
 ### 3. Fallback Ladder For Empty Slots
+
+First check the search result for `source_errors` / `all_sources_failed`. A slot
+listed in `search_failed_queries` means the stock search **failed**, not that the
+footage does not exist. Re-run the search for it before going down the ladder, and
+never pay for a generated clip because of a network error.
 
 Work down this ladder only for slots with no acceptable candidate:
 

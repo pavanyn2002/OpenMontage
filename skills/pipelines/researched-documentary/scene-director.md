@@ -18,8 +18,18 @@ is saying, and describe each shot precisely enough that a stock search can find 
 
 ### 1. Cut On The Words
 
-Load `timing.json`. Walk sentence by sentence and place shot boundaries at sentence or
-clause ends. Hold lengths for documentary pace:
+Let code place the boundaries; your job is what each shot shows.
+
+```python
+from lib.narration_timing import Timing, sentence_spans
+from lib.shot_planner import plan_shots
+timing = Timing.load("projects/<id>/assets/narration/timing.json")
+shots = plan_shots(sentence_spans(timing.words, script_text), chapter_bounds=timing.chapters)
+scenes = [s.to_dict() for s in shots]   # type, start/end/duration_seconds, narration, chapter_id
+```
+
+Adjust a boundary only for a clear editorial reason, such as holding an emotional
+beat. Keep the result contiguous. The planner follows these hold rules:
 
 - 3-7 seconds per shot is normal; up to 10 for an establishing or emotional hold.
 - Never longer than 12 seconds on one stock clip; split long sentences into two shots

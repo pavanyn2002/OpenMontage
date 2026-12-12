@@ -130,5 +130,5 @@ def test_compose_builds_one_audio_mix_and_renders_long_videos_by_chapter():
     compose = _skill_text("pipelines/researched-documentary/compose-director")
 
     assert "full_mix" in compose
-    assert "chapter by chapter" in compose
+    assert "render_chapters" in compose
     assert "render_runtime" in compose

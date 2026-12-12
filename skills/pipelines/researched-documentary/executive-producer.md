@@ -47,6 +47,15 @@ Read each director skill before starting its stage. The research stage reuses th
 explainer research director unchanged; aim for about one sourced data point per 30
 seconds of runtime.
 
+### Gates Enforced In Code
+
+The script, fact_check, scene_plan, assets and edit stages each have checks in
+`lib/gates/researched_documentary.py`. `write_checkpoint` runs them on every
+`completed` checkpoint. A failure raises `GateViolationError`, lists every
+violation, and nothing is written. Fix those items and write the checkpoint again.
+If the same gate fails twice, stop and report it to the user. Never mark the stage
+complete another way (wrong `pipeline_type`, a different status) to get past it.
+
 ## Budget
 
 - The approved budget from the proposal is the ceiling for the whole run. Set it for

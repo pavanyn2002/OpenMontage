@@ -61,21 +61,21 @@ Build caption segments from `timing.json` and call `subtitle_gen` with
 `subtitle_path` = the captions, `script_text` = the narration text,
 `output_profile: "youtube_landscape"`.
 
-**Longer:** render chapter by chapter, then assemble.
+**Longer:** one `video_compose` call with `operation: "render_chapters"` and the same
+inputs (`edit_decisions` with `metadata.chapters[]` = `{id, first_cut, last_cut}`,
+`asset_manifest`, `scene_plan`, `audio_path`, `subtitle_path`, `script_text`,
+`output_path`). Pass `remotion_timeout_ms` of at least 600000 when chapters run over 90
+seconds. The operation does the rest in code:
 
-1. For each chapter, call `render` with `edit_decisions` whose `cuts` are only that
-   chapter's cuts (`metadata.chapters[].first_cut..last_cut`), no `audio_path`, no
-   subtitles, output `projects/<id>/renders/chapters/<chapter_id>.mp4`. Pass
-   `remotion_timeout_ms` of at least 600000 for chapters over 90 seconds.
-2. Check each chapter's duration against its planned range (±0.5s). Re-render a
-   failed chapter once; if it fails again, stop and report which chapter and why.
-3. Assemble with one more `render` call using `render_runtime: "ffmpeg"`,
-   `renderer_family` unchanged, and cuts that are the chapter files in order (each
-   `in_seconds: 0`, `out_seconds: <chapter length>`), plus `audio_path` = the final
-   mix, `subtitle_path` = the captions, `script_text`, and the `scene_plan`. This step
-   only joins already-rendered chapters; it is not a runtime change.
+- renders each chapter without audio to `renders/chapters/<id>.mp4`;
+- checks each chapter's length with ffprobe (±0.5s) and retries a failed chapter once;
+- if a chapter fails twice, stops and names it, without assembling a partial film;
+- joins the chapters through the FFmpeg path with the final mix and captions, then
+  runs the final review.
 
-Only re-render chapters whose cuts changed when revising.
+`data.chapters[]` reports each chapter as `rendered` / `skipped` / `failed`. Running it
+again after a revision re-renders only the chapters whose cuts or sources changed
+(fingerprints live in `renders/chapters/manifest.json`).
 
 ### 4. Verify
 
@@ -94,3 +94,7 @@ Write `render_report` (output path, duration, chapters, footage_stats, total cos
 - Final review passes.
 - Duration within 1s of plan; captions present; narration clear over music.
 - Every chapter rendered; none skipped.
+
+After the run, score it: `python scripts/eval_documentary.py projects/<id> --json
+projects/<id>/renders/scorecard.json`. Report the overall score and any failed
+thresholds to the user along with the video.

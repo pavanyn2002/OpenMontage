@@ -42,7 +42,8 @@ one-sentence hook and the chapter outline it implies. Recommend one.
   `video_selector` `operation: "rank"`; Veo is a good default when a Google key is set,
   but it costs about $0.40 per second, so list a cheaper configured model too.
 - **Generated-footage cap**: default 10% of runtime. Record it in the decision_log
-  (`category: "budget"`). Generated clips never depict a specific real person, place,
+  (`category: "budget"`) **and** as `proposal_packet.metadata.generated_cap_seconds`;
+  the scene-plan and asset checkpoints enforce that number in code. Generated clips never depict a specific real person, place,
   or event as if it were real footage.
 
 ### 4. Voice And Music

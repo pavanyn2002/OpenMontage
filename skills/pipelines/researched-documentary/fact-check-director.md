@@ -24,7 +24,22 @@ Re-read every section. Add any claim-bearing sentence the script director missed
 
 ### 2. Verify Each Claim Against The Source Text
 
-For each claim:
+Start with the evidence the code can gather. Run `claim_verifier` once with every
+claim (`claims: [{id, text, source_urls}]`). For each claim it fetches the sources,
+returns the best-matching passages, and checks in code that each number, date and
+quote in the claim appears in them. It also sets `evidence_status` and
+`suggested_verdict`:
+
+- `strong` / `supported`: a passage contains every number, date and quote, with no
+  conflicting value. Read the passage anyway, then use it as the `excerpt`.
+- `partial` / `needs_review`: some evidence, a conflicting value
+  (`conflicts_detected`), or an unreadable source. Decide it yourself, using the
+  steps below.
+- `none` / `not_found`: nothing in the sources. Find a better source, or correct,
+  soften or remove the claim.
+
+The suggestion is a floor, not a ceiling. Never mark a claim `supported` when the
+tool found a conflict, unless a better source resolves it. Then, for each claim:
 
 1. Open its `source_url` and find the passage that supports it. A source that is
    "about the topic" is not support; the specific number, date, or statement must be
@@ -61,3 +76,7 @@ revised script as a new script version alongside the report.
 - All corrections are present in the revised script.
 - `summary.passed` is true. If it cannot be made true, stop and report which claims
   failed rather than continuing to narration.
+
+These are enforced in code (`lib/gates/researched_documentary.py`): a `completed`
+fact_check checkpoint is refused with `GateViolationError` listing what failed. Fix
+the listed items and write the checkpoint again; do not work around the gate.
