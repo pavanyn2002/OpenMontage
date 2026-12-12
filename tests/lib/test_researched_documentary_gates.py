@@ -596,6 +596,30 @@ class TestEditGate:
 
         assert _has(violations, "54")
 
+    @staticmethod
+    def _with_end_card(seconds: float) -> dict:
+        edit = make_edit()
+        edit["cuts"].append({"id": "k3", "type": "text_card", "source": "",
+                             "text": "Some footage in this video is AI-generated.",
+                             "in_seconds": 0, "out_seconds": seconds})
+        edit["metadata"]["chapters"][1]["last_cut"] = 3
+        return edit
+
+    def test_closing_disclosure_card_is_allowed_past_the_timeline(self):
+        # edit-director asks for a final AI-disclosure text card; it has no
+        # scene in the scene plan, so it must not count against the timeline.
+        edit = self._with_end_card(3)
+
+        assert check_edit({"edit_decisions": edit}, _edit_context()) == []
+        context = _edit_context()
+        del context["timeline_end_seconds"]
+        assert check_edit({"edit_decisions": edit}, context) == []
+
+    def test_long_closing_card_still_counts(self):
+        edit = self._with_end_card(12)
+
+        assert _has(check_edit({"edit_decisions": edit}, _edit_context()), "74")
+
     def test_cut_total_checked_against_narration_plus_tail(self):
         context = _edit_context()
         del context["timeline_end_seconds"]

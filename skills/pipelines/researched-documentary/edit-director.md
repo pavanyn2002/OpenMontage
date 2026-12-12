@@ -24,9 +24,12 @@ Copy `render_runtime` and `renderer_family` from the proposal unchanged
 
 ### 2. Build The Cuts
 
-One cut per scene, in timeline order. The timeline is sequential, so each cut's
-length is `out_seconds - in_seconds` and the cuts must sum to the narration length
-plus the tail (within 0.5 seconds).
+One cut per scene, in timeline order. The timeline is sequential, so each cut fills
+`(out_seconds - in_seconds) / speed` seconds (speed defaults to 1). The cuts must sum
+to the scene plan's timeline, which is the narration length plus the tail, within
+0.5 seconds. A slowed cut covers its scene with less source: for a 4.6s scene at
+`speed: 0.8`, use 3.68s of source (`out - in = 4.6 * 0.8`). A closing AI-disclosure
+text card of up to 5 seconds may run past the timeline; put it in the last chapter.
 
 - **Stock / generated clip**: `source` = asset id, `in_seconds` / `out_seconds` =
   the most useful part of the clip (skip the first half second, which often has a
@@ -77,6 +80,7 @@ builds the final mix from these values.
 ## Quality Gate
 
 - Schema-valid; render_runtime and renderer_family match the proposal.
-- Cut durations sum to narration length + tail (within 0.5s).
+- Cut durations, `(out - in) / speed`, sum to the scene-plan timeline (within 0.5s),
+  not counting a closing disclosure card of 5s or less.
 - Chapters cover all cuts without overlap.
 - audio.music declared by asset id; AI disclosure present when needed.

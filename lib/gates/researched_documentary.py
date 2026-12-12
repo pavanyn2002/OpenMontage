@@ -36,6 +36,8 @@ WORD_TOLERANCE = 0.10
 TIMELINE_TOLERANCE_SECONDS = 0.05
 CUT_TOLERANCE_SECONDS = 0.5
 MAX_TAIL_SECONDS = 2.0
+# A closing text card (the AI-disclosure end card) may run past the scene plan.
+MAX_END_CARD_SECONDS = 5.0
 DEFAULT_GENERATED_SHARE = 0.10
 MIN_QUERIES, MAX_QUERIES = 2, 3
 FALLBACKS = ("still_image", "text_card", "generated")
@@ -423,8 +425,18 @@ def _cut_seconds(cuts: list[dict]) -> tuple[float, list[str]]:
     return total, violations
 
 
+def _end_card_seconds(cuts: list[dict]) -> float:
+    """Length of a closing text card short enough to be an end card, else 0."""
+    primary = [c for c in cuts if c.get("layer", "primary") == "primary"]
+    if not primary or primary[-1].get("type") != "text_card":
+        return 0.0
+    length, _ = _cut_seconds(primary[-1:])
+    return length if length <= MAX_END_CARD_SECONDS else 0.0
+
+
 def _cut_timeline(cuts: list[dict], ctx: Mapping[str, Any]) -> list[str]:
     total, violations = _cut_seconds(cuts)
+    total -= _end_card_seconds(cuts)
     timeline_end, narration = _num(ctx.get("timeline_end_seconds")), _num(ctx.get("narration_total_seconds"))
     if timeline_end is not None:
         if abs(total - timeline_end) > CUT_TOLERANCE_SECONDS:
