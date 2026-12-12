@@ -167,13 +167,18 @@ def fingerprint(cuts: list[dict[str, Any]], resolved: list[dict[str, Any]], sett
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# Tool inputs that change how a chapter looks or is encoded.
+_RENDER_INPUT_KEYS = ("profile", "output_profile", "codec", "crf", "preset", "fps", "quality",
+                      "playbook", "playbook_name", "theme")
+# Edit-level keys that do not change a chapter's picture (cuts are fingerprinted
+# per chapter; audio, subtitles and chapters are dropped from chapter renders).
+_EDIT_KEYS_NOT_IN_CHAPTER = frozenset({"cuts", "metadata", "audio", "subtitles", "version"})
+
+
 def _render_settings(edit_decisions: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "render_runtime": edit_decisions.get("render_runtime"),
-        "renderer_family": edit_decisions.get("renderer_family"),
-        "composition_mode": edit_decisions.get("composition_mode"),
-        "profile": inputs.get("profile") or inputs.get("output_profile"),
-    }
+    edit_level = {k: v for k, v in edit_decisions.items() if k not in _EDIT_KEYS_NOT_IN_CHAPTER}
+    tool_level = {k: inputs[k] for k in _RENDER_INPUT_KEYS if inputs.get(k) is not None}
+    return {"edit": edit_level, "inputs": tool_level}
 
 
 def load_manifest(path: Path) -> dict[str, dict[str, Any]]:

@@ -286,3 +286,32 @@ def test_assembly_failure_is_reported(project, renderer, monkeypatch):
     assert {c["id"]: c["status"] for c in result.data["chapters"]} == {
         "ch1": "rendered", "ch2": "rendered",
     }
+
+
+@pytest.mark.parametrize("change", [
+    {"crf": 18},
+    {"codec": "libx265"},
+    {"preset": "slow"},
+    {"fps": 60},
+    {"quality": "high"},
+    {"playbook_name": "noir"},
+])
+def test_changed_encode_setting_rerenders_all_chapters(project, renderer, change):
+    assert _run(project).success
+    renderer.calls.clear()
+
+    result = _run(project, **change)
+
+    assert result.success, result.error
+    assert sorted(Path(c["output_path"]).stem for c in renderer.chapter_calls) == ["ch1", "ch2"]
+
+
+def test_changed_edit_level_style_rerenders_all_chapters(project, renderer):
+    assert _run(project).success
+    renderer.calls.clear()
+    edited = _edit_decisions()
+    edited["theme"] = "warm-archive"
+
+    result = _run(project, edit_decisions=edited)
+
+    assert sorted(Path(c["output_path"]).stem for c in renderer.chapter_calls) == ["ch1", "ch2"]
