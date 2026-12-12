@@ -201,6 +201,36 @@ def test_different_unit_is_missing_not_conflicting() -> None:
     assert result["numbers_conflicting"] == []
 
 
+@pytest.mark.parametrize(
+    ("claim", "passage"),
+    [
+        ("The Ever Given was 400 metres long.", "The Ever Given was 400 feet long and 59 metres wide."),
+        ("It carried 2,224 passengers.", "It carried 2,224 tons of cargo. It had 2,240 passengers."),
+        ("For six days, nothing moved.", "After 6 hours, six vessels were still waiting."),
+    ],
+)
+def test_same_value_with_a_different_unit_is_not_found(claim: str, passage: str) -> None:
+    # A matching number under a different unit noun must never count as
+    # evidence: that is how a wrong claim would be marked "supported".
+    result = check_facts(extract_facts(claim), passage)
+
+    assert result["numbers_found"] == []
+    assert len(result["numbers_missing"]) == 1
+
+
+def test_wrong_unit_value_with_same_unit_conflict_is_reported() -> None:
+    result = check_facts(extract_facts("It carried 2,224 passengers."),
+                         "It carried 2,224 tons of cargo. It had 2,240 passengers.")
+
+    assert result["numbers_conflicting"] == [{"claim": "2,224", "source": "2,240", "context": "passenger"}]
+
+
+def test_unitless_source_number_still_matches() -> None:
+    result = check_facts(extract_facts("It carried 2,224 passengers."), "Passengers aboard: 2,224.")
+
+    assert result["numbers_found"] == ["2,224"]
+
+
 def test_percent_must_match_percent() -> None:
     facts = extract_facts("32 percent of passengers lived.")
     assert check_facts(facts, "Lifeboat 32 was launched.")["numbers_missing"] == ["32 percent"]

@@ -457,6 +457,10 @@ def _number_matches(claim: NumberMention, source: NumberMention) -> bool:
         return False
     if claim.currency and source.currency and claim.currency != source.currency:
         return False
+    # "400 metres" is not evidence for "400 feet": when both sides name a unit
+    # noun, it must be the same one. A bare source number still matches.
+    if claim.unit and source.unit and claim.unit != source.unit:
+        return False
     return _same(claim.value, source.value) or (source.high is not None and _same(claim.value, source.high))
 
 
