@@ -25,6 +25,8 @@ export interface CinematicTitleScene extends CinematicBaseScene {
   accent?: string;
   intensity?: number;
   backgroundSrc?: string;
+  /** Default "video"; stills cannot be decoded by OffthreadVideo. */
+  backgroundKind?: "image" | "video";
   backgroundTrimBeforeSeconds?: number;
   backgroundTrimAfterSeconds?: number;
   variant?: "plate" | "overlay";
@@ -40,6 +42,8 @@ export interface CinematicStatScene extends CinematicBaseScene {
   sourceName?: string;
   accent?: string;
   backgroundSrc?: string;
+  /** Default "video". */
+  backgroundKind?: "image" | "video";
   backgroundTrimBeforeSeconds?: number;
   backgroundTrimAfterSeconds?: number;
 }
@@ -66,11 +70,119 @@ export interface CinematicImageScene extends CinematicBaseScene {
   fadeOutFrames?: number;
 }
 
+export interface CounterDiagram {
+  type: "counter";
+  from?: number;
+  to: number;
+  decimals?: number;
+  prefix?: string;
+  suffix?: string;
+  unit?: string;
+  label?: string;
+}
+
+export interface SignalTravelDiagram {
+  type: "signal_travel";
+  from_label: string;
+  to_label: string;
+  travel_label?: string;
+  pulses?: number;
+  /** "to" (default): from_label sends to to_label; "from": the reverse. */
+  direction?: "to" | "from";
+}
+
+export interface SolarMapBody {
+  name: string;
+  orbit_au: number;
+  /** Fixed position angle in degrees (0 = right, counter-clockwise). */
+  angle_deg?: number;
+}
+
+export interface SolarMapPath {
+  label: string;
+  via: string[];
+  exit_angle_deg?: number;
+  color?: string;
+}
+
+export interface SolarMapDiagram {
+  type: "solar_map";
+  bodies: SolarMapBody[];
+  paths?: SolarMapPath[];
+  year_from?: number;
+  year_to?: number;
+}
+
+export interface WordGridDiagram {
+  type: "word_grid";
+  words: string[];
+  columns?: number;
+  highlight?: string[];
+}
+
+export interface WaveformRevealDiagram {
+  type: "waveform_reveal";
+  label?: string;
+}
+
+export interface ImageAnnotation {
+  /** 0..1 across the image. */
+  x: number;
+  /** 0..1 down the image. */
+  y: number;
+  /** Circle radius as a fraction of frame height. */
+  r?: number;
+  label: string;
+}
+
+export interface AnnotatedImageDiagram {
+  type: "annotated_image";
+  annotations: ImageAnnotation[];
+}
+
+export interface TimelineEvent {
+  year: number | string;
+  label: string;
+}
+
+export interface TimelineDiagram {
+  type: "timeline";
+  events: TimelineEvent[];
+  /** Event the marker travels to; default the last. */
+  highlight_index?: number;
+}
+
+export type CinematicDiagram =
+  | CounterDiagram
+  | SignalTravelDiagram
+  | SolarMapDiagram
+  | WordGridDiagram
+  | WaveformRevealDiagram
+  | AnnotatedImageDiagram
+  | TimelineDiagram;
+
+export type CinematicDiagramType = CinematicDiagram["type"];
+
+/** An animated diagram drawn deterministically from `diagram` data. */
+export interface CinematicDiagramScene extends CinematicBaseScene {
+  kind: "diagram";
+  diagram: CinematicDiagram;
+  /** Image for waveform_reveal / annotated_image; a dim backdrop for the rest. */
+  src?: string;
+  /** Small caption line. */
+  label?: string;
+  /** Citation rendered as "Source: <name>". */
+  sourceName?: string;
+  accent?: string;
+  tone?: CinematicTone;
+}
+
 export type CinematicScene =
   | CinematicVideoScene
   | CinematicTitleScene
   | CinematicStatScene
-  | CinematicImageScene;
+  | CinematicImageScene
+  | CinematicDiagramScene;
 
 export interface CinematicSoundtrack {
   src: string;

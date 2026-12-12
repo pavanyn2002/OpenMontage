@@ -138,7 +138,7 @@ def test_types_declare_image_scene() -> None:
     assert 'kind: "image";' in types_src
     for animation in ("ken_burns", "zoom_in", "zoom_out", "pan_left", "pan_right", "none"):
         assert f'"{animation}"' in types_src
-    assert "  | CinematicImageScene;" in types_src
+    assert "  | CinematicImageScene" in types_src
 
 
 def test_renderer_draws_image_scenes_with_blurred_fill() -> None:

@@ -130,7 +130,10 @@ class DeliveryPromise:
             "line_chart", "pie_chart", "kpi_grid", "comparison",
             "progress", "callout",
         })
-        _REAL_MOTION_TYPES = frozenset({"video", "animation", "avatar"})
+        # A "diagram" cut is an animated motion graphic drawn from data (a
+        # counter, a travelling signal, trajectories drawing on): animation,
+        # even when it is drawn over a still image.
+        _REAL_MOTION_TYPES = frozenset({"video", "animation", "avatar", "diagram"})
 
         motion_cuts = 0
         slide_cuts = 0

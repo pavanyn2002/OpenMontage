@@ -26,6 +26,8 @@ import {
   resolveTrimAfterFrames,
 } from "./cinematic/trim-after.js";
 import { resolveImageMotion } from "./cinematic/ken-burns.js";
+import { CardBackground } from "./cinematic/CardBackground";
+import { DiagramScene, isKnownDiagram } from "./cinematic/diagrams/DiagramScene";
 import { CaptionOverlay } from "./components/CaptionOverlay";
 import { resolveAsset } from "./lib/resolveAsset";
 
@@ -293,6 +295,7 @@ const TitleCard: React.FC<{
   titleWidth: number;
   signalLineCount: number;
   backgroundSrc?: string;
+  backgroundKind?: "image" | "video";
   backgroundTrimBeforeSeconds?: number;
   backgroundTrimAfterSeconds?: number;
   variant?: "plate" | "overlay";
@@ -304,6 +307,7 @@ const TitleCard: React.FC<{
   titleWidth,
   signalLineCount,
   backgroundSrc,
+  backgroundKind,
   backgroundTrimBeforeSeconds,
   backgroundTrimAfterSeconds,
   variant = "plate",
@@ -370,17 +374,12 @@ const TitleCard: React.FC<{
       {backgroundSrc ? (
         <>
           <AbsoluteFill style={{ transform: `scale(${bgScale})`, opacity: 0.62 }}>
-            <OffthreadVideo
-              muted
-              src={resolveAsset(backgroundSrc)}
+            <CardBackground
+              src={backgroundSrc}
+              kind={backgroundKind}
               trimBefore={bgTrimBefore}
               trimAfter={bgTrimAfter}
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                filter: "contrast(1.08) saturate(0.55) brightness(0.55) blur(4px)",
-              }}
+              filter="contrast(1.08) saturate(0.55) brightness(0.55) blur(4px)"
             />
           </AbsoluteFill>
           <AbsoluteFill
@@ -523,6 +522,7 @@ const StatCard: React.FC<{
   intensity: number;
   signalLineCount: number;
   backgroundSrc?: string;
+  backgroundKind?: "image" | "video";
   backgroundTrimBeforeSeconds?: number;
   backgroundTrimAfterSeconds?: number;
 }> = ({
@@ -533,6 +533,7 @@ const StatCard: React.FC<{
   intensity,
   signalLineCount,
   backgroundSrc,
+  backgroundKind,
   backgroundTrimBeforeSeconds,
   backgroundTrimAfterSeconds,
 }) => {
@@ -592,17 +593,12 @@ const StatCard: React.FC<{
     >
       {backgroundSrc ? (
         <AbsoluteFill style={{ transform: `scale(${bgScale})`, opacity: 0.55 }}>
-          <OffthreadVideo
-            muted
-            src={resolveAsset(backgroundSrc)}
+          <CardBackground
+            src={backgroundSrc}
+            kind={backgroundKind}
             trimBefore={bgTrimBefore}
             trimAfter={bgTrimAfter}
-            style={{
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              filter: "contrast(1.05) saturate(0.6) brightness(0.5) blur(3px)",
-            }}
+            filter="contrast(1.05) saturate(0.6) brightness(0.5) blur(3px)"
           />
         </AbsoluteFill>
       ) : null}
@@ -707,6 +703,21 @@ const SceneBody: React.FC<{
   if (scene.kind === "image") {
     return <SceneImage scene={scene} imageIndex={imageIndex} />;
   }
+  if (scene.kind === "diagram") {
+    // An undrawable diagram degrades to a title card instead of failing the render.
+    return isKnownDiagram(scene.diagram) ? (
+      <DiagramScene scene={scene} />
+    ) : (
+      <TitleCard
+        text={scene.label ?? ""}
+        accent={scene.accent ?? "#86d8ff"}
+        intensity={1}
+        titleFontSize={titleFontSize}
+        titleWidth={titleWidth}
+        signalLineCount={signalLineCount}
+      />
+    );
+  }
   if (scene.kind === "stat") {
     return (
       <StatCard
@@ -717,6 +728,7 @@ const SceneBody: React.FC<{
         intensity={1}
         signalLineCount={signalLineCount}
         backgroundSrc={scene.backgroundSrc}
+        backgroundKind={scene.backgroundKind}
         backgroundTrimBeforeSeconds={scene.backgroundTrimBeforeSeconds}
         backgroundTrimAfterSeconds={scene.backgroundTrimAfterSeconds}
       />
@@ -731,6 +743,7 @@ const SceneBody: React.FC<{
       titleWidth={titleWidth}
       signalLineCount={signalLineCount}
       backgroundSrc={scene.backgroundSrc}
+      backgroundKind={scene.backgroundKind}
       backgroundTrimBeforeSeconds={scene.backgroundTrimBeforeSeconds}
       backgroundTrimAfterSeconds={scene.backgroundTrimAfterSeconds}
       variant={scene.variant}
