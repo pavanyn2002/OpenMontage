@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,32 @@ from tools.base_tool import (
     ToolStatus,
     ToolTier,
 )
+
+
+# Console-script name pip installs next to the interpreter (venv Scripts/ or bin/).
+_PIPER_SCRIPT_NAME = "piper.exe" if os.name == "nt" else "piper"
+
+
+def _interpreter_dir_piper() -> str | None:
+    """The `piper` script installed alongside the running interpreter, if any."""
+    candidate = Path(sys.executable).parent / _PIPER_SCRIPT_NAME
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
+def _piper_module_available() -> bool:
+    """True when this interpreter can run `python -m piper`.
+
+    Checks for the package's `__main__.py` without importing it: an
+    importable `piper` package with no CLI entry point cannot generate audio.
+    """
+    try:
+        spec = importlib.util.find_spec("piper")
+    except (ImportError, ValueError):
+        return False
+    locations = (spec.submodule_search_locations or []) if spec else []
+    return any((Path(location) / "__main__.py").is_file() for location in locations)
 
 
 class PiperTTS(BaseTool):
@@ -113,8 +141,24 @@ class PiperTTS(BaseTool):
     def _voice_data_dir() -> Path:
         return Path.home() / ".piper" / "models"
 
+    @staticmethod
+    def _piper_command() -> list[str] | None:
+        """How to launch piper, or None when it is not installed.
+
+        `pip install piper-tts` puts the `piper` script next to the venv's
+        interpreter, which is on PATH only when the venv is activated. Agents
+        often run `.venv/bin/python` directly, so look there first, then on
+        PATH, then fall back to `python -m piper` for an importable package.
+        """
+        exe = _interpreter_dir_piper() or shutil.which("piper")
+        if exe:
+            return [exe]
+        if _piper_module_available():
+            return [sys.executable, "-m", "piper"]
+        return None
+
     def get_status(self) -> ToolStatus:
-        if shutil.which("piper"):
+        if self._piper_command():
             return ToolStatus.AVAILABLE
         return ToolStatus.UNAVAILABLE
 
@@ -140,7 +184,7 @@ class PiperTTS(BaseTool):
 
         proc = subprocess.run(
             [
-                "piper",
+                *(self._piper_command() or ["piper"]),
                 "--model", inputs.get("model", "en_US-lessac-medium"),
                 "--data-dir", str(self._voice_data_dir()),
                 "--speaker", str(inputs.get("speaker_id", 0)),

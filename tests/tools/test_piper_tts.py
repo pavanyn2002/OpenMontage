@@ -65,3 +65,112 @@ def test_text_is_sent_as_utf8(monkeypatch, tmp_path):
     assert calls["input"] == "Ananké, día"
     assert calls["encoding"] == "utf-8"
     assert calls["env"]["PYTHONIOENCODING"] == "utf-8"
+
+
+# ---------------------------------------------------------------------- #
+#  Executable discovery without an activated virtualenv (#888)
+# ---------------------------------------------------------------------- #
+
+import sys
+
+import tools.audio.piper_tts as piper_module
+from tools.base_tool import ToolStatus
+
+
+class _Discovery(dict):
+    """Where `piper` exists; setting "venv" installs a script next to the interpreter."""
+
+    def __init__(self, venv_bin: Path) -> None:
+        super().__init__(path=None, module=False)
+        self.venv_bin = venv_bin
+
+    def __setitem__(self, key, value):
+        if key == "venv":
+            script = Path(value)
+            script.write_bytes(b"")
+            script.chmod(0o755)
+            return
+        super().__setitem__(key, value)
+
+
+@pytest.fixture
+def discovery(monkeypatch, tmp_path):
+    """`piper` exists only where the test puts it; PATH lookup is faked."""
+    venv_bin = tmp_path / "venv" / "Scripts"
+    venv_bin.mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(venv_bin / "python.exe"))
+    state = _Discovery(venv_bin)
+    monkeypatch.setattr(
+        piper_module.shutil, "which", lambda cmd: state["path"] if cmd == "piper" else None
+    )
+    monkeypatch.setattr(piper_module, "_piper_module_available", lambda: state["module"])
+    return state, venv_bin
+
+
+def test_piper_next_to_interpreter_is_found_without_path(discovery):
+    state, venv_bin = discovery
+    state["venv"] = str(venv_bin / piper_module._PIPER_SCRIPT_NAME)
+
+    piper = PiperTTS()
+    assert piper.get_status() == ToolStatus.AVAILABLE
+    assert piper._piper_command() == [str(venv_bin / piper_module._PIPER_SCRIPT_NAME)]
+
+
+def test_interpreter_dir_wins_over_path(discovery):
+    state, venv_bin = discovery
+    state["venv"] = str(venv_bin / piper_module._PIPER_SCRIPT_NAME)
+    state["path"] = "/usr/local/bin/piper"
+
+    assert PiperTTS()._piper_command() == [str(venv_bin / piper_module._PIPER_SCRIPT_NAME)]
+
+
+def test_piper_on_path_still_works(discovery):
+    state, _ = discovery
+    state["path"] = "/usr/local/bin/piper"
+
+    assert PiperTTS()._piper_command() == ["/usr/local/bin/piper"]
+
+
+def test_importable_module_runs_through_the_interpreter(discovery):
+    state, _ = discovery
+    state["module"] = True
+
+    piper = PiperTTS()
+    assert piper.get_status() == ToolStatus.AVAILABLE
+    assert piper._piper_command() == [sys.executable, "-m", "piper"]
+
+
+def test_unavailable_when_piper_is_nowhere(discovery):
+    assert PiperTTS().get_status() == ToolStatus.UNAVAILABLE
+
+
+def test_generate_invokes_the_resolved_command(discovery, monkeypatch, tmp_path):
+    state, venv_bin = discovery
+    state["venv"] = str(venv_bin / piper_module._PIPER_SCRIPT_NAME)
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        (tmp_path / "out.wav").write_bytes(b"RIFF")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = PiperTTS()._generate({"text": "hi", "output_path": str(tmp_path / "out.wav")})
+
+    assert result.success, result.error
+    assert seen["cmd"][0] == str(venv_bin / piper_module._PIPER_SCRIPT_NAME)
+    assert seen["cmd"][1:3] == ["--model", "en_US-lessac-medium"]
+
+
+def test_module_check_requires_a_runnable_main(monkeypatch, tmp_path):
+    import importlib.machinery
+
+    package = tmp_path / "piper"
+    package.mkdir()
+    spec = importlib.machinery.ModuleSpec("piper", None, is_package=True)
+    spec.submodule_search_locations = [str(package)]
+    monkeypatch.setattr(piper_module.importlib.util, "find_spec", lambda name: spec)
+
+    assert piper_module._piper_module_available() is False
+    (package / "__main__.py").write_text("", encoding="utf-8")
+    assert piper_module._piper_module_available() is True
