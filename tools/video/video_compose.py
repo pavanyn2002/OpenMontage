@@ -794,6 +794,73 @@ class VideoCompose(BaseTool):
         return comp
 
     @staticmethod
+    def _resolve_music_track(
+        edit_decisions: dict[str, Any], asset_lookup: dict[str, dict[str, Any]]
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Resolve ``edit_decisions.audio.music`` into renderer music props.
+
+        Returns ``(track, error)``. ``track`` is ``None`` when no music is
+        declared. A declared asset that cannot be found is an error: rendering
+        anyway would ship a silent video that still reports success.
+        """
+        music = (edit_decisions.get("audio") or {}).get("music") or {}
+        asset_id = music.get("asset_id")
+        if not asset_id:
+            return None, None
+
+        asset = asset_lookup.get(asset_id)
+        if asset and asset.get("path"):
+            src = str(asset["path"])
+        elif Path(str(asset_id)).is_file():
+            src = str(asset_id)
+        else:
+            return None, (
+                f"edit_decisions.audio.music.asset_id {asset_id!r} is not in the "
+                "asset_manifest and is not a file on disk. Add the music asset to "
+                "the manifest (or remove audio.music for an intentionally silent cut)."
+            )
+
+        fields = {
+            "volume": music.get("volume"),
+            "fadeInSeconds": music.get("fade_in_seconds"),
+            "fadeOutSeconds": music.get("fade_out_seconds"),
+        }
+        track = {"src": src, **{k: v for k, v in fields.items() if v is not None}}
+        return track, None
+
+    @classmethod
+    def _with_music_props(
+        cls, composition: dict[str, Any], track: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """Copy of ``composition`` with the music track in the renderer's prop shape.
+
+        CinematicRenderer reads a top-level ``music`` prop; the Explainer family
+        reads ``audio.music.src``. Music the agent already authored in the
+        renderer's own shape wins.
+        """
+        if track is None:
+            return composition
+        try:
+            composition_id = cls._get_composition_id(
+                composition.get("renderer_family", "explainer-data")
+            )
+        except ValueError:
+            return composition
+
+        if composition_id == "CinematicRenderer":
+            # A legacy top-level `music` carries asset_id but no src; it must
+            # not shadow the resolved track.
+            if (composition.get("music") or {}).get("src"):
+                return composition
+            return {**composition, "music": {**(composition.get("music") or {}), **track}}
+
+        audio = composition.get("audio") or {}
+        existing = audio.get("music") or {}
+        if existing.get("src"):
+            return composition
+        return {**composition, "audio": {**audio, "music": {**existing, **track}}}
+
+    @staticmethod
     def _cuts_to_cinematic_scenes(cuts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Adapt canonical sequential cuts to CinematicRenderer's scene contract."""
 
@@ -1685,6 +1752,12 @@ class VideoCompose(BaseTool):
                 resolved_cut["source"] = asset_lookup[source_id]["path"]
             resolved_cuts.append(resolved_cut)
 
+        # Only the Remotion path reads audio.music, so only it fails on a
+        # music asset that cannot be resolved.
+        music_track, music_error = self._resolve_music_track(edit_decisions, asset_lookup)
+        if music_error and render_runtime == "remotion":
+            return ToolResult(success=False, error=music_error)
+
         # --- Pre-compose validation gate ---
         scene_plan = inputs.get("scene_plan")
         validation_block = self._pre_compose_validation(edit_decisions, resolved_cuts, scene_plan)
@@ -1715,7 +1788,9 @@ class VideoCompose(BaseTool):
         # --- Explicit Remotion path (render_runtime == 'remotion') ---
         if self._needs_remotion(resolved_cuts):
             remotion_inputs: dict[str, Any] = {
-                "edit_decisions": dict(edit_decisions, cuts=resolved_cuts),
+                "edit_decisions": self._with_music_props(
+                    dict(edit_decisions, cuts=resolved_cuts), music_track
+                ),
                 "output_path": str(output_path),
             }
             if profile:
@@ -1750,6 +1825,10 @@ class VideoCompose(BaseTool):
                         f"Per governance: renderer downgrade requires user approval."
                     ),
                 )
+            # An external mix (audio_path) replaces the whole audio track,
+            # composition music included, so only report music without one.
+            if not inputs.get("audio_path"):
+                render_result.data["music_mixed"] = music_track is not None
             if inputs.get("audio_path"):
                 mux_result = self._mux_external_audio(output_path, inputs["audio_path"])
                 if not mux_result.success:
@@ -1777,6 +1856,14 @@ class VideoCompose(BaseTool):
                 compose_inputs["profile"] = profile
 
             render_result = self._compose(compose_inputs)
+            if render_result.success and music_track is not None and not inputs.get("audio_path"):
+                # The FFmpeg path only muxes audio_path; it never reads
+                # edit_decisions.audio.music. Say so instead of shipping silence.
+                render_result.data["music_mixed"] = False
+                render_result.data["music_warning"] = (
+                        "audio.music is declared but the FFmpeg fallback does not mix it. "
+                        "Mix narration + music with audio_mixer and pass audio_path."
+                    )
 
         # --- Post-render: mandatory final self-review ---
         if render_result.success and output_path.exists():
