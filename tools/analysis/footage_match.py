@@ -51,15 +51,18 @@ the heuristics and frame extraction need only ffmpeg, Pillow and numpy;
 ``get_info()["operation_statuses"]`` reports whether ``clip_scoring`` is
 available.
 
-Degraded mode is not blind to obvious junk: when a candidate carries source
-metadata (``title``, ``source_tags``, ``source_description`` as returned by
-the stock search; ``description`` is the slot brief, not metadata) and no
-CLIP score was computed, ``text_relevance`` compares its content words with
-the slot narration + description. No shared word adds a ``review``-severity
-``low_text_relevance`` flag (a studio-logo clip titled "Skydance Animation"
-under a Voyager launch line). It never rejects: titles are often terse or
-generic, so the frames still decide. With CLIP the overlap is reported in
-``text_relevance`` but not flagged, since CLIP measured the pixels.
+Metadata check
+--------------
+When a candidate carries source metadata (``title``, ``source_tags``,
+``source_description`` as returned by the stock search; ``description`` is
+the slot brief, not metadata), ``text_relevance`` compares its content words
+with the slot narration + description. No shared word adds a
+``review``-severity ``low_text_relevance`` flag. It runs with and without
+CLIP: in degraded mode it is the only relevance signal, and CLIP alone is
+fooled by look-alikes (a Skydance studio-logo clip, a starfield behind the
+logo, scored 0.256 against "Voyager drifting through deep space" and would
+have been accepted). It never rejects, because titles are often terse or
+generic; it only sends the clip to a human look.
 """
 
 from __future__ import annotations
@@ -618,11 +621,11 @@ class FootageMatch(BaseTool):
 
     @staticmethod
     def _text_check(entry: dict, cand: dict) -> list[dict]:
-        """Record metadata/slot word overlap; flag none only when CLIP did not score."""
+        """Record metadata/slot word overlap; flag metadata that shares no word."""
         slot_text = " ".join((cand.get(k) or "") for k in ("narration", "description"))
         relevance = text_relevance(_metadata_text(cand), slot_text)
         entry["text_relevance"] = relevance
-        if relevance is None or relevance["score"] > 0 or entry["clip_score"] is not None:
+        if relevance is None or relevance["score"] > 0:
             return []
         return [_flag("low_text_relevance", "review",
                       "source metadata (title/tags) shares no words with the narration "

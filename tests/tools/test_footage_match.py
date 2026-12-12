@@ -492,7 +492,10 @@ def test_degraded_mode_without_metadata_has_no_text_check(tmp_path, clips, no_cl
     assert "low_text_relevance" not in _codes(entry)
 
 
-def test_clip_mode_reports_text_relevance_without_flag(tmp_path, mock_clip_by_name):
+def test_irrelevant_metadata_demotes_a_clip_accept_to_review(tmp_path, mock_clip_by_name):
+    # Live case: a Skydance studio-logo clip (a starfield behind the logo)
+    # scored 0.256 against "Voyager drifting through deep space". CLIP alone
+    # accepts it; the metadata says it is a logo, so a human must look.
     image = _still(tmp_path / "logo.jpg")
     mock_clip_by_name["logo.jpg"] = (0.30, 0.30)
     cand = {**_cand(image), "title": "Paramount studio logo"}
@@ -500,5 +503,24 @@ def test_clip_mode_reports_text_relevance_without_flag(tmp_path, mock_clip_by_na
     entry = _run(tmp_path, [cand])["results"][0]
 
     assert entry["text_relevance"]["score"] == 0.0
-    assert "low_text_relevance" not in _codes(entry)  # CLIP measured the pixels
+    assert "low_text_relevance" in _codes(entry)
+    assert entry["verdict"] == "review"
+
+
+def test_relevant_metadata_keeps_a_clip_accept(tmp_path, mock_clip_by_name):
+    image = _still(tmp_path / "ship.jpg")
+    mock_clip_by_name["ship.jpg"] = (0.30, 0.30)
+    cand = {**_cand(image), "source_tags": "container ship harbour Newark"}
+
+    entry = _run(tmp_path, [cand])["results"][0]
+
     assert entry["verdict"] == "accept"
+
+
+def test_irrelevant_metadata_never_rescues_a_clip_reject(tmp_path, mock_clip_by_name):
+    image = _still(tmp_path / "bad.jpg")
+    mock_clip_by_name["bad.jpg"] = (0.10, 0.10)
+
+    entry = _run(tmp_path, [{**_cand(image), "title": "studio logo"}])["results"][0]
+
+    assert entry["verdict"] == "reject"

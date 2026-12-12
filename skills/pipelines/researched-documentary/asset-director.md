@@ -44,9 +44,10 @@ It returns a verdict (`accept` / `review` / `reject`), the frame image paths, an
 `best_by_slot`. Never use a `reject`. A `needs_slowdown` flag means the clip
 fills the slot only when slowed. Use it if it is the best match, and give the edit
 stage the speed from the flag. If `status` is `degraded` (no CLIP), every verdict is
-at best `review`, so the visual check below carries the decision; a
-`low_text_relevance` flag there means the source title/tags share no word with the
-line (a studio logo under a launch sentence): look at that one first.
+at best `review`, so the visual check below carries the decision. A
+`low_text_relevance` flag (with or without CLIP) means the source title/tags share no
+word with the line; CLIP is fooled by look-alikes (a studio logo over a starfield
+scored 0.26 for "Voyager in deep space"), so look at those frames first.
 
 Stills go through the same call: a `.jpg`/`.png`/`.webp` `clip_path` is scored from
 the image itself (no frames sampled, no length check) on the same scale.
