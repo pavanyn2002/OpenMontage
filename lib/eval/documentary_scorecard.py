@@ -22,12 +22,15 @@ fact_check_pass_rate   (supported + unverifiable) / claims, from fact_check_repo
                        hedging, so they count as passing; corrected/softened/removed
                        claims were wrong as first written.
 claims_total           number of claims checked.
-clip_match_mean        mean ``quality_score`` of footage assets (video/image/animation).
+clip_match_mean        mean ``quality_score`` of footage assets (video/image/animation),
+                       on footage_match's CLIP-cosine scale (accept >= 0.22).
 generated_ratio        AI-generated seconds / footage seconds (stock + still +
                        generated) from asset_manifest.metadata.footage_stats, else
                        summed from footage asset durations.
 rendered_duration_seconds  ffprobe of the final render (falls back to render_report).
-planned_duration_seconds   asset_manifest.metadata.narration_total_seconds, else
+planned_duration_seconds   the edit_decisions timeline (primary cuts, (out-in)/speed,
+                           so the tail and any end card count); else
+                           asset_manifest.metadata.narration_total_seconds, else
                            the sum of narration asset durations.
 duration_error_seconds |rendered - planned|.
 render_success         final render exists and final_review.status == "pass".
@@ -83,13 +86,17 @@ GENERATED_RATIO_FULL_UP_TO = 0.10
 GENERATED_RATIO_ZERO_AT = 0.50
 COST_PER_MINUTE_FULL_UP_TO = 0.50
 COST_PER_MINUTE_ZERO_AT = 2.00
+# quality_score is footage_match's raw CLIP ViT-B/32 cosine (asset-director):
+# footage_match rejects below 0.18 and accepts from 0.22; strong matches ~0.30.
+CLIP_SCORE_ZERO_AT = 0.18
+CLIP_SCORE_FULL_AT = 0.30
 
 # Pass/fail gates. Budget and wall time mirror pipeline_defs/researched-documentary.yaml
 # (budget_default_usd: 5.00, max_wall_time_minutes: 120); duration mirrors the
 # compose stage's "final duration within 1s of the narration length".
 THRESHOLDS: dict[str, tuple[str, Any]] = {
     "fact_check_pass_rate": (">=", 0.90),
-    "clip_match_mean": (">=", 0.60),
+    "clip_match_mean": (">=", 0.22),
     "generated_ratio": ("<=", 0.20),
     "duration_error_seconds": ("<=", 1.0),
     "render_success": ("==", True),
@@ -259,6 +266,19 @@ def generated_ratio(manifest: Optional[dict]) -> Optional[float]:
     return generated_total / total if total > 0 else None
 
 
+def edit_timeline_seconds(edit: Optional[dict]) -> Optional[float]:
+    """Planned timeline length: primary-layer cuts, (out - in) / speed each."""
+    cuts = [c for c in _dicts(_dict(edit).get("cuts")) if c.get("layer", "primary") == "primary"]
+    total = 0.0
+    for cut in cuts:
+        start, end = _number(cut.get("in_seconds")), _number(cut.get("out_seconds"))
+        speed = _number(cut.get("speed")) or 1.0
+        if start is None or end is None or end <= start or speed <= 0:
+            return None
+        total += (end - start) / speed
+    return total if cuts else None
+
+
 def planned_duration(manifest: Optional[dict]) -> Optional[float]:
     manifest = _dict(manifest)
     total = _number(_dict(manifest.get("metadata")).get("narration_total_seconds"))
@@ -367,7 +387,7 @@ def _subscores(metrics: dict[str, Any]) -> dict[str, float]:
         "fact_check_pass_rate": lambda v: max(0.0, min(1.0, v)),
         "render_success": lambda v: 1.0 if v else 0.0,
         "duration_error_seconds": lambda v: _falling(v, 0.0, DURATION_ERROR_ZERO_AT_SECONDS),
-        "clip_match_mean": lambda v: max(0.0, min(1.0, v)),
+        "clip_match_mean": lambda v: max(0.0, min(1.0, (v - CLIP_SCORE_ZERO_AT) / (CLIP_SCORE_FULL_AT - CLIP_SCORE_ZERO_AT))),
         "generated_ratio": lambda v: _falling(v, GENERATED_RATIO_FULL_UP_TO, GENERATED_RATIO_ZERO_AT),
         "cost_per_minute": lambda v: _falling(v, COST_PER_MINUTE_FULL_UP_TO, COST_PER_MINUTE_ZERO_AT),
     }
@@ -404,7 +424,9 @@ def collect_metrics(project_dir: Path) -> dict[str, Any]:
     pass_rate, claims = fact_check_metrics(artifacts.get("fact_check_report"))
     output = render_output(artifacts, project_dir)
     rendered = rendered_duration(artifacts, output)
-    planned = planned_duration(manifest)
+    planned = edit_timeline_seconds(artifacts.get("edit_decisions"))
+    if planned is None:
+        planned = planned_duration(manifest)
     cost = cost_usd(project_dir)
     return {
         "fact_check_pass_rate": pass_rate,

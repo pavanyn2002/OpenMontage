@@ -290,6 +290,29 @@ def test_render_success_and_duration_error(project: Path, fake_probe) -> None:
     assert metrics["duration_error_seconds"] == pytest.approx(0.6)
 
 
+def test_planned_duration_uses_edit_timeline_including_tail(project: Path, fake_probe) -> None:
+    # The edit adds a 1.5s tail after the narration (and speed-adjusted cuts);
+    # the render is judged against what the edit planned, not narration alone.
+    fake_probe["final.mp4"] = 61.6
+    manifest = _manifest([_asset("n1", "narration", duration_seconds=60.0)], narration_total_seconds=60.0)
+    edit = {
+        "version": "1.0",
+        "cuts": [
+            {"id": "a", "source": "x", "in_seconds": 0, "out_seconds": 30},
+            {"id": "b", "source": "y", "in_seconds": 0, "out_seconds": 24, "speed": 0.75},
+            {"id": "o", "source": "z", "in_seconds": 0, "out_seconds": 9, "layer": "overlay"},
+        ],
+    }
+    _checkpoint(project, "assets", {"asset_manifest": manifest}, "2026-01-01T00:00:00Z")
+    _checkpoint(project, "edit", {"edit_decisions": edit}, "2026-01-01T00:20:00Z")
+    _checkpoint(project, "compose", _render_artifacts(project), "2026-01-01T00:30:00Z")
+
+    metrics = score_project(project)["metrics"]
+
+    assert metrics["planned_duration_seconds"] == pytest.approx(62.0)
+    assert metrics["duration_error_seconds"] == pytest.approx(0.4)
+
+
 def test_planned_duration_falls_back_to_narration_asset_sum(project: Path, fake_probe) -> None:
     fake_probe["final.mp4"] = 50.0
     manifest = _manifest(
@@ -460,7 +483,7 @@ def test_failed_render_lowers_overall_and_fails_threshold(project: Path, fake_pr
 def test_threshold_failures_reported(project: Path, fake_probe) -> None:
     fake_probe["final.mp4"] = 65.0
     manifest = _manifest(
-        [_asset("v1", "video", quality_score=0.3)],
+        [_asset("v1", "video", quality_score=0.19)],
         narration_total_seconds=60.0,
         footage_stats={"stock_seconds": 30.0, "generated_seconds": 30.0},
     )
@@ -488,3 +511,15 @@ def test_compare_scorecards_reports_numeric_deltas() -> None:
     assert deltas["cost_usd"]["delta"] == pytest.approx(-0.5)
     assert deltas["render_success"] == {"a": False, "b": True, "delta": None}
     assert deltas["claims_total"]["delta"] is None
+
+
+def test_clip_match_uses_footage_match_clip_scale(project: Path, fake_probe) -> None:
+    # asset-director records footage_match's raw CLIP cosine as quality_score;
+    # footage_match accepts at 0.22 and good matches sit around 0.25-0.35.
+    manifest = _manifest([_asset("v1", "video", quality_score=0.27), _asset("v2", "video", quality_score=0.29)])
+    _checkpoint(project, "assets", {"asset_manifest": manifest}, "2026-01-01T00:00:00Z")
+
+    result = score_project(project)
+
+    assert result["thresholds"]["clip_match_mean"]["passed"] is True
+    assert sc._subscores(result["metrics"])["clip_match_mean"] == pytest.approx((0.28 - 0.18) / (0.30 - 0.18))
