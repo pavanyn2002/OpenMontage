@@ -417,6 +417,13 @@ class VideoCompose(BaseTool):
         return path.suffix.lower() in VideoCompose._IMAGE_EXTENSIONS
 
     @staticmethod
+    def _is_image_source(source: str) -> bool:
+        """Like ``_is_image`` for a cut source, which may be a URL or file URI."""
+        if "://" in source:
+            source = unquote(urlsplit(source).path)
+        return VideoCompose._is_image(Path(source))
+
+    @staticmethod
     def _has_audio_stream(path: Path) -> bool:
         """Return True iff ffprobe reports at least one audio stream.
 
@@ -937,14 +944,26 @@ class VideoCompose(BaseTool):
                     scene["backgroundTrimBeforeSeconds"] = source_in
                     scene["backgroundTrimAfterSeconds"] = source_out
             else:
-                scene = {
-                    **common,
-                    "kind": "video",
-                    "src": source,
-                    "trimBeforeSeconds": source_in,
-                    "trimAfterSeconds": source_out,
-                    "playbackRate": speed,
-                }
+                if VideoCompose._is_image_source(source):
+                    # Stills (archival photos) get a Ken Burns move in
+                    # SceneImage; <OffthreadVideo> cannot decode them.
+                    scene = {**common, "kind": "image", "src": source}
+                    transform = cut.get("transform") or {}
+                    animation = cut.get("animation") or transform.get("animation")
+                    if animation:
+                        scene["animation"] = str(animation)
+                    focus = cut.get("focus") or transform.get("focus")
+                    if isinstance(focus, dict) and {"x", "y"} <= focus.keys():
+                        scene["focus"] = {"x": focus["x"], "y": focus["y"]}
+                else:
+                    scene = {
+                        **common,
+                        "kind": "video",
+                        "src": source,
+                        "trimBeforeSeconds": source_in,
+                        "trimAfterSeconds": source_out,
+                        "playbackRate": speed,
+                    }
                 if str(cut.get("transition_in") or "").lower() in hard_transitions:
                     scene["fadeInFrames"] = 0
                 if str(cut.get("transition_out") or "").lower() in hard_transitions:

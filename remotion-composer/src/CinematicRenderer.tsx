@@ -4,6 +4,8 @@ import {
   AbsoluteFill,
   Audio,
   CalculateMetadataFunction,
+  Easing,
+  Img,
   OffthreadVideo,
   Sequence,
   interpolate,
@@ -13,6 +15,7 @@ import {
 } from "remotion";
 
 import {
+  CinematicImageScene,
   CinematicRendererProps,
   CinematicScene,
   CinematicTone,
@@ -22,6 +25,7 @@ import {
   resolveSceneDurationFrames,
   resolveTrimAfterFrames,
 } from "./cinematic/trim-after.js";
+import { resolveImageMotion } from "./cinematic/ken-burns.js";
 import { CaptionOverlay } from "./components/CaptionOverlay";
 import { resolveAsset } from "./lib/resolveAsset";
 
@@ -43,12 +47,13 @@ const toneGradient = (tone: CinematicTone) => {
   }
 };
 
-const SceneVideo: React.FC<{ scene: CinematicVideoScene }> = ({ scene }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const durationInFrames = resolveSceneDurationFrames(scene, fps);
-  const fadeInFrames = scene.fadeInFrames ?? 10;
-  const fadeOutFrames = scene.fadeOutFrames ?? 10;
+/** Scene opacity for its fade-in/out; 0 frames means a hard cut. */
+const sceneFadeOpacity = (
+  frame: number,
+  durationInFrames: number,
+  fadeInFrames: number,
+  fadeOutFrames: number,
+): number => {
   const fadeOutStart = Math.max(0, durationInFrames - fadeOutFrames);
   const fadeInOpacity =
     fadeInFrames === 0
@@ -64,7 +69,44 @@ const SceneVideo: React.FC<{ scene: CinematicVideoScene }> = ({ scene }) => {
           extrapolateLeft: "clamp",
           extrapolateRight: "clamp",
         });
-  const opacity = Math.min(fadeInOpacity, fadeOutOpacity);
+  return Math.min(fadeInOpacity, fadeOutOpacity);
+};
+
+/** Tone gradient, vignette and edge sheen shared by video and image scenes. */
+const SceneGrade: React.FC<{ tone: CinematicTone }> = ({ tone }) => (
+  <>
+    <AbsoluteFill
+      style={{
+        background: toneGradient(tone),
+        mixBlendMode: "multiply",
+      }}
+    />
+    <AbsoluteFill
+      style={{
+        background:
+          "radial-gradient(circle at center, transparent 52%, rgba(0,0,0,0.52) 100%)",
+      }}
+    />
+    <AbsoluteFill
+      style={{
+        background:
+          "linear-gradient(180deg, rgba(255,255,255,0.02) 0%, transparent 8%, transparent 92%, rgba(255,255,255,0.02) 100%)",
+        opacity: 0.6,
+      }}
+    />
+  </>
+);
+
+const SceneVideo: React.FC<{ scene: CinematicVideoScene }> = ({ scene }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const durationInFrames = resolveSceneDurationFrames(scene, fps);
+  const opacity = sceneFadeOpacity(
+    frame,
+    durationInFrames,
+    scene.fadeInFrames ?? 10,
+    scene.fadeOutFrames ?? 10,
+  );
 
   const scale = interpolate(frame, [0, durationInFrames], [1.015, 1], {
     extrapolateLeft: "clamp",
@@ -96,25 +138,102 @@ const SceneVideo: React.FC<{ scene: CinematicVideoScene }> = ({ scene }) => {
             scene.filter ?? "contrast(1.06) saturate(0.88) brightness(0.92)",
         }}
       />
-      <AbsoluteFill
-        style={{
-          background: toneGradient(scene.tone ?? "cold"),
-          mixBlendMode: "multiply",
-        }}
-      />
-      <AbsoluteFill
-        style={{
-          background:
-            "radial-gradient(circle at center, transparent 52%, rgba(0,0,0,0.52) 100%)",
-        }}
-      />
-      <AbsoluteFill
-        style={{
-          background:
-            "linear-gradient(180deg, rgba(255,255,255,0.02) 0%, transparent 8%, transparent 92%, rgba(255,255,255,0.02) 100%)",
-          opacity: 0.6,
-        }}
-      />
+      <SceneGrade tone={scene.tone ?? "cold"} />
+    </AbsoluteFill>
+  );
+};
+
+/**
+ * Timeline length of a scene in frames. Video scenes are also bounded by
+ * their selected source interval; stills and titles last exactly as long as
+ * requested.
+ */
+const durationFramesFor = (scene: CinematicScene): number =>
+  scene.kind === "video"
+    ? resolveSceneDurationFrames(scene, FPS)
+    : Math.max(1, Math.round(scene.durationSeconds * FPS));
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value));
+
+/**
+ * Translation (percent of frame) for one Ken Burns pose. A focus point shifts
+ * the zoom anchor toward it — scaling about point f equals scaling about the
+ * centre plus (0.5 - f) * (s - 1) — clamped so the layer never reveals the
+ * frame edge.
+ */
+const focusedOffset = (
+  scale: number,
+  drift: number,
+  focus: number | undefined,
+): number => {
+  const slack = ((scale - 1) / 2) * 100;
+  const anchor = focus === undefined ? 0 : (0.5 - clamp(focus, 0, 1)) * (scale - 1) * 100;
+  return clamp(drift + anchor, -slack, slack);
+};
+
+const SceneImage: React.FC<{ scene: CinematicImageScene; imageIndex: number }> = ({
+  scene,
+  imageIndex,
+}) => {
+  const frame = useCurrentFrame();
+  const durationInFrames = durationFramesFor(scene);
+  const opacity = sceneFadeOpacity(
+    frame,
+    durationInFrames,
+    scene.fadeInFrames ?? 10,
+    scene.fadeOutFrames ?? 10,
+  );
+
+  const motion = resolveImageMotion(scene.animation, imageIndex);
+  const progress = interpolate(frame, [0, durationInFrames], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.bezier(0.33, 0, 0.67, 1),
+  });
+  const scale = interpolate(progress, [0, 1], [motion.startScale, motion.endScale]);
+  const x = focusedOffset(
+    scale,
+    interpolate(progress, [0, 1], [motion.startX, motion.endX]),
+    scene.focus?.x,
+  );
+  const y = focusedOffset(
+    scale,
+    interpolate(progress, [0, 1], [motion.startY, motion.endY]),
+    scene.focus?.y,
+  );
+  const src = resolveAsset(scene.src);
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: "#020407", opacity }}>
+      <AbsoluteFill style={{ transform: `translate(${x}%, ${y}%) scale(${scale})` }}>
+        {/* Fill: a blurred, darkened cover-fit copy, so a still whose aspect
+            differs from the frame (portrait archival photos) is shown whole
+            instead of being cropped into an unreadable strip. */}
+        <Img
+          src={src}
+          style={{
+            position: "absolute",
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            transform: "scale(1.15)",
+            filter: "blur(28px) brightness(0.42) saturate(0.8)",
+          }}
+        />
+        <Img
+          src={src}
+          style={{
+            position: "absolute",
+            width: "100%",
+            height: "100%",
+            objectFit: "contain",
+            filter:
+              scene.filter ?? "contrast(1.05) saturate(0.88) brightness(0.95)",
+          }}
+        />
+      </AbsoluteFill>
+      <SceneGrade tone={scene.tone ?? "cold"} />
     </AbsoluteFill>
   );
 };
@@ -574,19 +693,19 @@ const StatCard: React.FC<{
   );
 };
 
-const durationFramesFor = (scene: CinematicScene): number =>
-  scene.kind === "video"
-    ? resolveSceneDurationFrames(scene, FPS)
-    : Math.round(scene.durationSeconds * FPS);
-
 const SceneBody: React.FC<{
   scene: CinematicScene;
+  /** Position among the image scenes only; picks the Ken Burns variant. */
+  imageIndex: number;
   titleFontSize: number;
   titleWidth: number;
   signalLineCount: number;
-}> = ({ scene, titleFontSize, titleWidth, signalLineCount }) => {
+}> = ({ scene, imageIndex, titleFontSize, titleWidth, signalLineCount }) => {
   if (scene.kind === "video") {
     return <SceneVideo scene={scene} />;
+  }
+  if (scene.kind === "image") {
+    return <SceneImage scene={scene} imageIndex={imageIndex} />;
   }
   if (scene.kind === "stat") {
     return (
@@ -699,6 +818,12 @@ export const CinematicRenderer: React.FC<CinematicRendererProps> = ({
   captions,
   captionProps,
 }) => {
+  // Position of each still among the stills only, so consecutive images get
+  // different Ken Burns moves even with videos or titles between them.
+  const imageIndexes = scenes.map(
+    (_, index) => scenes.slice(0, index).filter((s) => s.kind === "image").length,
+  );
+
   return (
     <AbsoluteFill style={{ backgroundColor: "#000000" }}>
       {/* Layer 1: Narration audio */}
@@ -723,8 +848,8 @@ export const CinematicRenderer: React.FC<CinematicRendererProps> = ({
           fadeOutSeconds={music.fadeOutSeconds ?? 3}
         />
       ) : null}
-      {/* Layer 3: Video scenes */}
-      {scenes.map((scene) => (
+      {/* Layer 3: Video, image and title scenes */}
+      {scenes.map((scene, index) => (
         <Sequence
           key={scene.id}
           from={Math.round(scene.startSeconds * FPS)}
@@ -732,6 +857,7 @@ export const CinematicRenderer: React.FC<CinematicRendererProps> = ({
         >
           <SceneBody
             scene={scene}
+            imageIndex={imageIndexes[index]}
             titleFontSize={titleFontSize}
             titleWidth={titleWidth}
             signalLineCount={signalLineCount}
