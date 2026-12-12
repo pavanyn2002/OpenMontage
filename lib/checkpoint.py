@@ -366,6 +366,58 @@ def _enforce_stage_prerequisites(
         )
 
 
+def _load_prior_artifacts(
+    pipeline_dir: Path,
+    project_id: str,
+    pipeline_type: str,
+    stage: str,
+) -> dict[str, Any]:
+    """Merge artifacts from the checkpoints of every stage before ``stage``.
+
+    Stages are read in pipeline order, so a later stage's version of an
+    artifact (e.g. the fact-checked script) replaces an earlier one.
+    Unreadable checkpoints are skipped: prerequisites are enforced separately,
+    and a gate skips any check whose prior input is absent.
+    """
+    stages = get_pipeline_stages(pipeline_type)
+    if stage not in stages:
+        return {}
+    merged: dict[str, Any] = {}
+    for predecessor in stages[: stages.index(stage)]:
+        path = _checkpoint_path(pipeline_dir, project_id, predecessor)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                artifacts = json.load(handle).get("artifacts")
+        except (OSError, json.JSONDecodeError, AttributeError):
+            continue
+        if isinstance(artifacts, dict):
+            merged.update(artifacts)
+    return merged
+
+
+def _enforce_quality_gate(
+    pipeline_dir: Path,
+    project_id: str,
+    pipeline_type: Optional[str],
+    stage: str,
+    status: str,
+    artifacts: dict[str, Any],
+) -> None:
+    """Run the stage's blocking quality gate (lib.gates) on completion.
+
+    Raises lib.gates.GateViolationError (a CheckpointValidationError) listing
+    every violation; the caller must not write the checkpoint in that case.
+    """
+    if status != "completed" or not pipeline_type:
+        return
+    from lib.gates import enforce_stage_gate, get_stage_gate
+
+    if get_stage_gate(pipeline_type, stage) is None:
+        return
+    prior = _load_prior_artifacts(pipeline_dir, project_id, pipeline_type, stage)
+    enforce_stage_gate(pipeline_type, stage, artifacts, prior)
+
+
 def _archive_superseded_checkpoint(path: Path, stage: str) -> None:
     """Copy an existing checkpoint into history/ before it is overwritten.
 
@@ -564,6 +616,14 @@ def write_checkpoint(
                     plan_or_top["decision_log_ref"] = log_ref
 
     validate_checkpoint(checkpoint)
+
+    # --- Quality gates ---
+    # Pipelines may register blocking, mechanically checkable gates per stage
+    # (lib/gates). A completed write that fails its gate raises
+    # GateViolationError before anything is persisted.
+    _enforce_quality_gate(
+        pipeline_dir, project_id, pipeline_type, stage, status, artifacts
+    )
 
     # Reject invalid stage/artifact payloads before persisting their decisions.
     if "decision_log" in artifacts and isinstance(artifacts["decision_log"], dict):
