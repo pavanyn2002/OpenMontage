@@ -24,12 +24,20 @@ When to use corpus_builder instead
 
 What it does per query
 ----------------------
-1. Fan out across all available (or specified) StockSource adapters.
-2. Download up to `clips_per_query` clips per query.
-3. Extract one thumbnail per clip via ffmpeg (for visual inspection).
-4. Return full metadata: paths, durations, sources, thumbnails.
+1. Search every available (or specified) StockSource adapter and pool
+   the candidates.
+2. Rank the pool by text relevance to the query (title/description/tags,
+   `tools/video/clip_relevance.py`) and drop candidates under
+   `min_relevance`, so the source that answers first no longer wins.
+3. Download the best `clips_per_query`, skipping any file over
+   `max_file_mb` (declared size, Content-Length, or bytes streamed).
+   With `search_only` it stops after ranking and returns the pool.
+4. Extract one thumbnail per clip via ffmpeg (for visual inspection).
+5. Return full metadata: paths, durations, sources, thumbnails,
+   `relevance_score` and `matched_terms`.
 
 No CLIP model. No embeddings. No corpus index. Just files on disk.
+The engine lives in `tools/video/direct_clip_run.py`.
 
 Failure reporting
 -----------------
@@ -51,12 +59,8 @@ the result payload carries:
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-import subprocess
 import time
-import urllib.parse
-from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from tools.base_tool import (
     BaseTool,
@@ -70,15 +74,25 @@ from tools.base_tool import (
     ToolStatus,
     ToolTier,
 )
-
-
-class _DeadlineExceeded(TimeoutError):
-    """Raised when the direct-clip-search wall-clock deadline is exhausted."""
+from tools.video.direct_clip_run import (  # noqa: F401 - re-exported for callers/tests
+    DEFAULT_MAX_FILE_MB,
+    DEFAULT_MIN_RELEVANCE,
+    MIN_QUERY_BUDGET_SECONDS,
+    SearchRun,
+    _DeadlineExceeded,
+    _extract_mid_thumbnail,
+    _guess_ext,
+    _query_budget_seconds,
+    _requests_deadline,
+    parse_settings,
+    remaining_seconds,
+    resolve_sources,
+)
 
 
 class DirectClipSearch(BaseTool):
     name = "direct_clip_search"
-    version = "0.1.0"
+    version = "0.2.0"
     tier = ToolTier.SOURCE
     capability = "clip_acquisition"
     provider = "openmontage"
@@ -155,6 +169,23 @@ class DirectClipSearch(BaseTool):
                             "enum": ["video", "image", "any"],
                             "default": "video",
                         },
+                        "description": {
+                            "type": "string",
+                            "description": (
+                                "Optional longer description of the wanted shot. Its "
+                                "terms add a small ranking bonus (never rescue a "
+                                "candidate that matches no query term)."
+                            ),
+                        },
+                        "must_include": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Optional terms every candidate's title/description/tags "
+                                "must contain (e.g. ['voyager']). Candidates missing one, "
+                                "or with no text to check, are dropped."
+                            ),
+                        },
                     },
                 },
             },
@@ -172,8 +203,8 @@ class DirectClipSearch(BaseTool):
                 "minimum": 1,
                 "maximum": 20,
                 "description": (
-                    "How many clips to download per query (across all sources). "
-                    "Lower = faster. 2-3 is enough for manual selection."
+                    "How many clips to download per query: the best-ranked across "
+                    "all sources. Lower = faster. 2-3 is enough for manual selection."
                 ),
             },
             "filters": {
@@ -208,7 +239,48 @@ class DirectClipSearch(BaseTool):
                 "description": (
                     "Overall wall-clock deadline for search, download, and thumbnail "
                     "work. Defaults to 10 minutes. On timeout, returns partial progress "
-                    "instead of relying on an external process interrupt."
+                    "instead of relying on an external process interrupt. Each query "
+                    "gets at most max(2 x remaining / queries_left, 30 s) of it (search "
+                    "at most 60% of that), so one slow query cannot starve the rest; "
+                    "a query that runs out is listed with budget_exhausted in "
+                    "query_reports and the run moves on."
+                ),
+            },
+            "min_relevance": {
+                "type": "number",
+                "default": DEFAULT_MIN_RELEVANCE,
+                "minimum": 0,
+                "maximum": 1,
+                "description": (
+                    "Drop candidates whose title/description/tags match the query "
+                    "worse than this (0-1: 0.8 x share of query terms found + 0.2 x "
+                    "share of adjacent query word pairs found). The default 0.35 keeps "
+                    "a 2-term query matching 1 term and a 3-term query matching 2, "
+                    "and drops zero-match results such as an unrelated studio logo. "
+                    "Candidates with no text at all are kept but ranked last. 0 keeps "
+                    "everything (ranking still applies)."
+                ),
+            },
+            "max_file_mb": {
+                "type": "number",
+                "default": DEFAULT_MAX_FILE_MB,
+                "minimum": 0,
+                "description": (
+                    "Skip any file larger than this many MB, judged by the size the "
+                    "source reports, the HTTP Content-Length, or (failing both) the "
+                    "bytes streamed, aborting the download once it passes the cap. "
+                    "Skips are listed in skipped_oversize and errors. 0 disables."
+                ),
+            },
+            "search_only": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Search and rank only; download nothing. Returns `candidates` "
+                    "(best first per query, up to max(15, clips_per_query), with "
+                    "thumbnail_url, download_url, relevance_score, matched_terms, "
+                    "declared_size_mb) so you can review contact sheets, then "
+                    "re-run the chosen queries with downloads."
                 ),
             },
         },
@@ -263,315 +335,23 @@ class DirectClipSearch(BaseTool):
     def execute(self, inputs: dict[str, Any]) -> ToolResult:
         start = time.time()
         try:
-            from tools.video.stock_sources import (
-                SearchFilters,
-                all_sources,
-                available_sources,
-                get_source,
-                source_summary,
-            )
             from tools.video.stock_sources.base import SearchFailureTracker
 
-            output_dir = Path(inputs["output_dir"])
-            queries: list[dict] = list(inputs["queries"])
-            source_names: Optional[list[str]] = inputs.get("sources")
-            filters_in: dict = inputs.get("filters") or {}
-            clips_per_query = int(inputs.get("clips_per_query", 3))
-            extract_thumbs = bool(inputs.get("extract_thumbnails", True))
-            skip_existing = bool(inputs.get("skip_existing", True))
-            timeout_seconds = float(inputs.get("timeout_seconds", 600))
-            deadline = start + timeout_seconds
+            settings, error = parse_settings(inputs)
+            if error:
+                return ToolResult(success=False, error=error)
 
-            clips_dir = output_dir / "clips"
-            thumbs_dir = output_dir / "thumbnails"
-            clips_dir.mkdir(parents=True, exist_ok=True)
-            if extract_thumbs:
-                thumbs_dir.mkdir(parents=True, exist_ok=True)
+            sources = resolve_sources(inputs.get("sources"), self.install_instructions)
+            if isinstance(sources, ToolResult):
+                return sources
 
-            # --- Resolve sources ---
-            if source_names:
-                sources = []
-                unavailable: list[str] = []
-                known = {src.name: src for src in all_sources()}
-                for name in source_names:
-                    s = known.get(name)
-                    if s is None:
-                        try:
-                            s = get_source(name)
-                        except KeyError:
-                            return ToolResult(
-                                success=False,
-                                error=f"Unknown stock source: {name!r}. "
-                                      f"Available: {[src.name for src in all_sources()]}",
-                            )
-                    if s.is_available():
-                        sources.append(s)
-                    else:
-                        unavailable.append(name)
-                if unavailable:
-                    summary = source_summary()
-                    return ToolResult(
-                        success=False,
-                        error=(
-                            f"Requested sources unavailable: {', '.join(unavailable)}. "
-                            f"Available: {', '.join(summary['available_source_names']) or 'none'}."
-                        ),
-                    )
-            else:
-                sources = available_sources()
-
-            if not sources:
-                return ToolResult(
-                    success=False,
-                    error="No stock sources available. " + self.install_instructions,
-                )
-
-            # --- Search and download ---
-            downloaded: list[dict] = []
-            errors: list[dict] = []
-            skipped = 0
-            per_source_counts: dict[str, int] = {s.name: 0 for s in sources}
-            queries_started = 0
-            failures = SearchFailureTracker()
-
-            def timeout_result(
-                *,
-                phase: str,
-                query: str = "",
-                source: str = "",
-                clip_id: str = "",
-            ) -> ToolResult:
-                elapsed = time.time() - start
-                return ToolResult(
-                    success=False,
-                    error=(
-                        f"Direct clip search timed out after {timeout_seconds:.1f}s "
-                        f"during {phase}."
-                    ),
-                    data={
-                        "timed_out": True,
-                        "phase": phase,
-                        "query": query,
-                        "source": source,
-                        "clip_id": clip_id,
-                        "output_dir": str(output_dir),
-                        "clips_downloaded": len([d for d in downloaded if not d.get("skipped_existing")]),
-                        "clips_reused": skipped,
-                        "total_clips": len(downloaded),
-                        "per_source_counts": per_source_counts,
-                        "queries_run": queries_started,
-                        "resolved_sources": [s.name for s in sources],
-                        "clips": downloaded,
-                        "errors": errors[:25],
-                        **failures.as_data(),
-                        "elapsed_seconds": round(elapsed, 2),
-                        "timeout_seconds": timeout_seconds,
-                    },
-                    cost_usd=0.0,
-                    duration_seconds=round(elapsed, 2),
-                )
-
-            def timed_out() -> bool:
-                return time.time() >= deadline
-
-            for q_spec in queries:
-                if timed_out():
-                    return timeout_result(phase="query", query=q_spec.get("query", ""))
-
-                query = q_spec["query"]
-                queries_started += 1
-                slot_id = q_spec.get("slot_id", "")
-                kind = q_spec.get("kind", "video")
-                collected_for_query = 0
-                failures.start_query(query, slot_id)
-
-                filters = SearchFilters(
-                    kind=kind,
-                    per_page=max(clips_per_query * 2, 10),  # fetch extra for filtering
-                    min_duration=filters_in.get("min_duration"),
-                    max_duration=filters_in.get("max_duration"),
-                    orientation=filters_in.get("orientation"),
-                    min_width=filters_in.get("min_width"),
-                )
-
-                for src in sources:
-                    if timed_out():
-                        return timeout_result(phase="search", query=query, source=src.name)
-
-                    if collected_for_query >= clips_per_query:
-                        break
-
-                    if failures.is_tripped(src.name):
-                        failures.record_skip(src.name)
-                        continue
-
-                    try:
-                        with _requests_deadline(deadline):
-                            candidates = src.search(query, filters)
-                    except _DeadlineExceeded:
-                        return timeout_result(phase="search", query=query, source=src.name)
-                    except Exception as e:
-                        errors.append({
-                            "phase": "search",
-                            "source": src.name,
-                            "query": query,
-                            "error": failures.record_failure(src.name, e),
-                        })
-                        continue
-                    failures.record_success(src.name)
-
-                    for cand in candidates:
-                        if timed_out():
-                            return timeout_result(
-                                phase="download",
-                                query=query,
-                                source=src.name,
-                                clip_id=cand.clip_id,
-                            )
-
-                        if collected_for_query >= clips_per_query:
-                            break
-
-                        clip_id = cand.clip_id
-                        ext = _guess_ext(cand)
-                        clip_path = clips_dir / f"{clip_id}{ext}"
-
-                        # Skip if already downloaded
-                        if skip_existing and clip_path.exists() and clip_path.stat().st_size > 1024:
-                            skipped += 1
-                            # Still record it in results so the agent knows it's there
-                            thumb_path = thumbs_dir / f"{clip_id}.jpg"
-                            downloaded.append({
-                                "clip_id": clip_id,
-                                "source": cand.source,
-                                "source_id": cand.source_id,
-                                "source_url": cand.source_url,
-                                "query": query,
-                                "slot_id": slot_id,
-                                "kind": cand.kind,
-                                "path": str(clip_path),
-                                "thumbnail": str(thumb_path) if thumb_path.exists() else "",
-                                "duration": cand.duration,
-                                "width": cand.width,
-                                "height": cand.height,
-                                "creator": cand.creator,
-                                "license": cand.license,
-                                "source_tags": cand.source_tags,
-                                "skipped_existing": True,
-                            })
-                            collected_for_query += 1
-                            continue
-
-                        # Download
-                        try:
-                            with _requests_deadline(deadline):
-                                src.download(cand, clip_path)
-                        except _DeadlineExceeded:
-                            return timeout_result(
-                                phase="download",
-                                query=query,
-                                source=src.name,
-                                clip_id=clip_id,
-                            )
-                        except Exception as e:
-                            errors.append({
-                                "phase": "download",
-                                "clip_id": clip_id,
-                                "source": src.name,
-                                "error": f"{type(e).__name__}: {e}",
-                            })
-                            continue
-
-                        if not clip_path.exists() or clip_path.stat().st_size < 1024:
-                            errors.append({
-                                "phase": "download",
-                                "clip_id": clip_id,
-                                "source": src.name,
-                                "error": "Download produced empty or tiny file",
-                            })
-                            try:
-                                if clip_path.exists():
-                                    clip_path.unlink()
-                            except OSError:
-                                pass
-                            continue
-
-                        downloaded_record = {
-                            "clip_id": clip_id,
-                            "source": cand.source,
-                            "source_id": cand.source_id,
-                            "source_url": cand.source_url,
-                            "query": query,
-                            "slot_id": slot_id,
-                            "kind": cand.kind,
-                            "path": str(clip_path),
-                            "thumbnail": "",
-                            "duration": cand.duration,
-                            "width": cand.width,
-                            "height": cand.height,
-                            "creator": cand.creator,
-                            "license": cand.license,
-                            "source_tags": cand.source_tags,
-                            "skipped_existing": False,
-                        }
-                        downloaded.append(downloaded_record)
-                        per_source_counts[src.name] = per_source_counts.get(src.name, 0) + 1
-                        collected_for_query += 1
-
-                        # Extract thumbnail
-                        if extract_thumbs and cand.kind == "video":
-                            if timed_out():
-                                return timeout_result(
-                                    phase="thumbnail",
-                                    query=query,
-                                    source=src.name,
-                                    clip_id=clip_id,
-                                )
-                            thumb_path = thumbs_dir / f"{clip_id}.jpg"
-                            try:
-                                _extract_mid_thumbnail(
-                                    clip_path,
-                                    thumb_path,
-                                    timeout_seconds=remaining_seconds(deadline),
-                                )
-                                if thumb_path.exists():
-                                    downloaded_record["thumbnail"] = str(thumb_path)
-                            except _DeadlineExceeded:
-                                return timeout_result(
-                                    phase="thumbnail",
-                                    query=query,
-                                    source=src.name,
-                                    clip_id=clip_id,
-                                )
-                            except Exception:
-                                pass  # thumbnail failure is non-fatal
-
-                failures.end_query()
-
-            elapsed = time.time() - start
-
-            # Every search raised: the run learned nothing about whether
-            # footage exists, so it must not read as an empty success that
-            # sends the slots to paid generation.
-            all_failed = failures.all_sources_failed
-            return ToolResult(
-                success=not all_failed,
-                error=failures.summary_error() if all_failed else None,
-                data={
-                    "output_dir": str(output_dir),
-                    "clips_downloaded": len([d for d in downloaded if not d.get("skipped_existing")]),
-                    "clips_reused": skipped,
-                    "total_clips": len(downloaded),
-                    "per_source_counts": per_source_counts,
-                    "queries_run": queries_started,
-                    "resolved_sources": [s.name for s in sources],
-                    "clips": downloaded,
-                    "errors": errors[:25],
-                    **failures.as_data(),
-                },
-                cost_usd=0.0,
-                duration_seconds=round(elapsed, 2),
+            run = SearchRun(
+                settings=settings,
+                sources=sources,
+                start=start,
+                failures=SearchFailureTracker(),
             )
+            return run.run(list(inputs["queries"]))
 
         except Exception as e:
             import traceback
@@ -579,125 +359,3 @@ class DirectClipSearch(BaseTool):
                 success=False,
                 error=f"{type(e).__name__}: {e}\n{traceback.format_exc()[-800:]}",
             )
-
-
-# ----------------------------------------------------------------------
-# Helpers
-# ----------------------------------------------------------------------
-
-
-def _guess_ext(cand) -> str:
-    """Extract a sensible file extension from a candidate's URL."""
-    known = {".mp4", ".mov", ".mkv", ".webm", ".ogv", ".m4v",
-             ".jpg", ".jpeg", ".png", ".tif", ".tiff"}
-    path = urllib.parse.urlparse(cand.download_url).path
-    ext = Path(path).suffix.lower()
-    if ext in known:
-        return ".jpg" if ext == ".jpeg" else ext
-    return ".mp4" if cand.kind == "video" else ".jpg"
-
-
-def remaining_seconds(deadline: float) -> float:
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        raise _DeadlineExceeded("direct_clip_search deadline exceeded")
-    return remaining
-
-
-def _clamp_timeout(timeout: Any, remaining: float) -> Any:
-    if timeout is None:
-        return remaining
-    if isinstance(timeout, tuple):
-        return tuple(min(float(part), remaining) for part in timeout)
-    try:
-        return min(float(timeout), remaining)
-    except (TypeError, ValueError):
-        return remaining
-
-
-@contextmanager
-def _requests_deadline(deadline: float):
-    """Clamp adapter requests calls to the direct-search deadline.
-
-    Stock-source adapters are intentionally simple and call `requests.get`
-    (through `lib.http_retry`, which looks it up at call time). Keeping the deadline wrapper here avoids widening every adapter
-    method signature while still preventing streaming downloads from running
-    past the tool-level budget. The same deadline bounds the adapters'
-    retry backoff (`lib.http_retry.deadline_scope`): a retry whose wait
-    would overrun the budget is not attempted.
-    """
-    import requests
-
-    from lib.http_retry import deadline_scope
-
-    original_get = requests.get
-
-    def get_with_deadline(*args, **kwargs):
-        remaining = remaining_seconds(deadline)
-        kwargs["timeout"] = _clamp_timeout(kwargs.get("timeout"), remaining)
-        response = original_get(*args, **kwargs)
-        original_iter_content = getattr(response, "iter_content", None)
-        if callable(original_iter_content):
-            def iter_content_with_deadline(*iter_args, **iter_kwargs):
-                for chunk in original_iter_content(*iter_args, **iter_kwargs):
-                    remaining_seconds(deadline)
-                    yield chunk
-
-            response.iter_content = iter_content_with_deadline
-        return response
-
-    requests.get = get_with_deadline
-    try:
-        with deadline_scope(deadline):
-            yield
-    finally:
-        requests.get = original_get
-
-
-def _extract_mid_thumbnail(
-    video_path: Path,
-    thumb_path: Path,
-    *,
-    timeout_seconds: float = 15,
-) -> None:
-    """Extract a single frame from the middle of the video via ffmpeg.
-
-    This is deliberately simple — one frame, no CLIP, no motion score.
-    The agent or user inspects the thumbnail visually to decide if the
-    clip is a good match.
-    """
-    thumb_path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.time() + timeout_seconds
-
-    # Probe duration first
-    probe_cmd = [
-        "ffprobe", "-v", "quiet",
-        "-show_entries", "format=duration",
-        "-of", "csv=p=0",
-        str(video_path),
-    ]
-    try:
-        probe_timeout = min(10, remaining_seconds(deadline))
-        result = subprocess.run(
-            probe_cmd, capture_output=True, text=True, timeout=probe_timeout
-        )
-        duration = float(result.stdout.strip() or "0")
-    except (ValueError, subprocess.TimeoutExpired, FileNotFoundError):
-        duration = 0
-
-    # Seek to the middle (or 2 seconds in if duration unknown)
-    seek_time = max(0.5, duration / 2) if duration > 1 else 2.0
-
-    extract_cmd = [
-        "ffmpeg", "-y",
-        "-ss", str(round(seek_time, 2)),
-        "-i", str(video_path),
-        "-frames:v", "1",
-        "-q:v", "3",
-        str(thumb_path),
-    ]
-    extract_timeout = min(15, remaining_seconds(deadline))
-    subprocess.run(
-        extract_cmd, capture_output=True, timeout=extract_timeout,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
