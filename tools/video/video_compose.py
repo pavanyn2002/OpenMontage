@@ -1586,7 +1586,12 @@ class VideoCompose(BaseTool):
 
         # --- 2. Slideshow risk check ---
         renderer_family = edit_decisions.get("renderer_family")
-        scenes = scene_plan or []
+        # Accept the scene_plan artifact itself ({"scenes": [...]}) as well as
+        # a bare scene list; the artifact used to make scoring throw and the
+        # check was silently skipped.
+        if isinstance(scene_plan, dict):
+            scene_plan = scene_plan.get("scenes")
+        scenes = scene_plan if isinstance(scene_plan, list) else []
 
         # If no scene_plan passed, try to extract scene info from cuts
         if not scenes and resolved_cuts:

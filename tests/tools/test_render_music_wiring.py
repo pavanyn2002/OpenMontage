@@ -212,3 +212,25 @@ def test_authored_cinematic_music_prop_is_left_alone(media, captured):
 
     assert result.success, result.error
     assert captured["props"]["music"]["volume"] == 0.25
+
+
+def test_pre_compose_validation_accepts_a_full_scene_plan_artifact(monkeypatch):
+    """The compose skill passes the scene_plan artifact (a dict with scenes);
+    the slideshow-risk check must score its scenes, not silently skip."""
+    import lib.slideshow_risk as slideshow_risk
+
+    seen = {}
+
+    def fake_score(scenes, *args, **kwargs):
+        seen["scenes"] = scenes
+        return {"verdict": "pass", "average": 1.0}
+
+    monkeypatch.setattr(slideshow_risk, "score_slideshow_risk", fake_score)
+    artifact = {"version": "1.0", "scenes": [{"id": "s1", "type": "broll"}]}
+
+    result = VideoCompose()._pre_compose_validation(
+        {"renderer_family": "documentary-montage"}, [], artifact
+    )
+
+    assert result is None
+    assert seen["scenes"] == artifact["scenes"]
