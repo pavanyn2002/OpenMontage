@@ -45,6 +45,11 @@ one-sentence hook and the chapter outline it implies. Recommend one.
   (`category: "budget"`) **and** as `proposal_packet.metadata.generated_cap_seconds`;
   the scene-plan and asset checkpoints enforce that number in code. Generated clips never depict a specific real person, place,
   or event as if it were real footage.
+- **Motion mix**: by default the edit gate requires at least 60% of footage time to be
+  real video or animated diagrams, with no more than 2 stills in a row. Keep the
+  default unless the brief says otherwise (e.g. a photo-essay); then record
+  `proposal_packet.metadata.motion_mix` (`{"min_motion_ratio": 0.4,
+  "max_consecutive_stills": 4}`, or `{"enabled": false}`) with a decision_log reason.
 
 ### 4. Voice And Music
 

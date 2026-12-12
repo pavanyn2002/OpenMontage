@@ -676,6 +676,60 @@ class TestEditGate:
         assert check_edit({"edit_decisions": edit}, _edit_context(asset_manifest=manifest)) == []
 
 
+    # --- motion mix ---------------------------------------------------------
+
+    @staticmethod
+    def _slideshow() -> dict:
+        """The first real run: one clip, then a run of stills."""
+        edit = make_edit()
+        edit["cuts"] = [
+            {"id": "k0", "source": "", "in_seconds": 0, "out_seconds": 4},
+            {"id": "k1", "source": "clip_a", "in_seconds": 0, "out_seconds": 10},
+            *({"id": f"s{i}", "source": f"assets/images/s{i}.jpg", "in_seconds": 0, "out_seconds": 6}
+              for i in range(8)),
+        ]
+        edit["metadata"]["chapters"] = [{"id": "ch1", "title": "One", "first_cut": 0, "last_cut": 9}]
+        return edit
+
+    def test_slideshow_edit_fails_the_motion_mix(self):
+        violations = check_edit({"edit_decisions": self._slideshow()}, _edit_context())
+
+        assert _has(violations, "17%", "60%")
+        assert _has(violations, "8 stills in a row")
+
+    def test_proposal_can_relax_the_motion_mix(self):
+        proposal = make_proposal()
+        proposal.setdefault("metadata", {})["motion_mix"] = {"min_motion_ratio": 0.1, "max_consecutive_stills": 8}
+
+        violations = check_edit({"edit_decisions": self._slideshow()}, _edit_context(proposal_packet=proposal))
+
+        assert not _has(violations, "footage time moves")
+        assert not _has(violations, "in a row")
+
+    # --- diagram facts --------------------------------------------------------
+
+    @staticmethod
+    def _with_diagram(diagram: dict) -> dict:
+        edit = make_edit()
+        edit["cuts"].append({"id": "dg", "type": "diagram", "source": "", "diagram": diagram,
+                             "in_seconds": 0, "out_seconds": 0.4})
+        edit["metadata"]["chapters"][1]["last_cut"] = 3
+        return edit
+
+    def test_diagram_number_backed_by_the_script_passes(self):
+        script = {"sections": [{"id": "s1", "text": "Voyager 1 was launched in 1977."}]}
+        edit = self._with_diagram({"type": "timeline", "events": [{"year": 1977, "label": "Launch"}]})
+
+        assert check_edit({"edit_decisions": edit}, _edit_context(script=script)) == []
+
+    def test_diagram_number_nobody_checked_fails(self):
+        script = {"sections": [{"id": "s1", "text": "Voyager 1 was launched in 1977."}]}
+        edit = self._with_diagram({"type": "counter", "from": 0, "to": 24, "suffix": " billion km"})
+
+        violations = check_edit({"edit_decisions": edit}, _edit_context(script=script))
+
+        assert _has(violations, "diagram cut dg", "24 billion")
+
 # ---------------------------------------------------------------------------
 # Context building + registry
 # ---------------------------------------------------------------------------

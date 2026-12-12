@@ -73,6 +73,30 @@ disruption"). Then add to `metadata.slots[]`:
 - `fallback`: what to use if stock search fails — `still_image`, `text_card`, or
   `generated` (only allowed when `must_be_authentic` is false).
 
+### 2b. Explain With Diagrams, Not Stills
+
+A documentary that is mostly archival stills plays as a slideshow, and the edit gate
+blocks it: at least 60% of footage time must move (real video or animated diagrams)
+and at most 2 stills may play back to back (see `lib/motion_mix.py`). Plan for it
+now, because explanations rarely have archival video.
+
+Every b-roll slot from `to_slot` carries `visual_hint` (`"diagram"` or `"footage"`),
+`suggested_diagrams` (best first) and `reason`, from `lib/visual_hints.py`. When the
+hint is `"diagram"` and the line explains a number, distance, list, route, date span
+or how something works, make the shot a diagram:
+
+- scene `type: "diagram"`, `description` = what it shows ("a light pulse crosses from
+  Voyager 1 to Earth; label: one light-day");
+- its slot records `"visual": "diagram"`, `"diagram_type"` (one of `counter`,
+  `signal_travel`, `solar_map`, `word_grid`, `waveform_reveal`, `annotated_image`,
+  `timeline`), the claim ids whose numbers it will show, and `fallback: "text_card"`;
+  it needs no search queries (`annotated_image` / `waveform_reveal` also need a still,
+  so give those slots 2-3 queries for it).
+
+Keep real footage and photographs for named people, objects and events; use a diagram
+where the narration explains. A good mix for a 2-minute piece: about a third video,
+a third diagrams, a third stills, never three stills in a row.
+
 ### 3. Budget The Generated Shots
 
 Sum the duration of slots whose fallback is `generated`. It must stay under the
@@ -92,3 +116,5 @@ with each chapter's scene ids and time range.
 - Every shot tied to a specific real person, place, event, or date is
   `must_be_authentic` and has no `generated` fallback.
 - Planned generated seconds are under the cap.
+- Explanatory lines flagged `visual_hint: "diagram"` are diagram scenes unless the
+  scene has strong archival video; no run of three or more still-only shots.

@@ -7,7 +7,8 @@ by :func:`build_context`; every check that needs a missing context input is
 skipped, never failed.
 
 Context keys (all optional):
-    script                  -- script before this stage (fact_check claim coverage)
+    script                  -- script before this stage (fact_check claim coverage; diagram facts)
+    fact_check_report       -- surviving claims and evidence excerpts (diagram facts)
     proposal_packet         -- approved proposal (locked render_runtime / renderer_family)
     asset_manifest          -- latest manifest (which assets are AI-generated)
     slots                   -- scene_plan.metadata.slots (authenticity, slot lengths)
@@ -29,6 +30,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
+
+from lib.diagram_facts import reference_texts, unsupported_diagram_numbers
+from lib.motion_mix import motion_mix_violations
 
 Context = Optional[Mapping[str, Any]]
 
@@ -501,17 +505,21 @@ def _ai_disclosure(edit: dict, manifest: Any) -> list[str]:
 
 
 def check_edit(artifacts: Mapping[str, Any], context: Context = None) -> list[str]:
-    """Runtime locked, cuts fill the narration, chapters partition cuts, AI footage disclosed."""
+    """Runtime locked, cuts fill the narration, chapters partition cuts, AI footage
+    disclosed, enough of the screen time moves, diagram numbers are fact-checked."""
     edit = artifacts.get("edit_decisions")
     if not isinstance(edit, dict):
         return _missing("edit_decisions")
     ctx = context or {}
     cuts = _dicts(edit.get("cuts"))
+    references = reference_texts(ctx.get("script"), ctx.get("fact_check_report"))
     return [
         *_runtime_locked(edit, ctx.get("proposal_packet")),
         *_cut_timeline(cuts, ctx),
         *_chapter_ranges(cuts, _dicts(_meta(edit).get("chapters"))),
         *_ai_disclosure(edit, ctx.get("asset_manifest")),
+        *motion_mix_violations(edit, ctx.get("asset_manifest"), ctx.get("proposal_packet")),
+        *unsupported_diagram_numbers(cuts, references),
     ]
 
 
@@ -540,7 +548,7 @@ def build_context(prior_artifacts: Mapping[str, Any]) -> dict[str, Any]:
     fall back to 10% of the runtime.
     """
     context: dict[str, Any] = {}
-    for name in ("script", "proposal_packet", "asset_manifest"):
+    for name in ("script", "proposal_packet", "asset_manifest", "fact_check_report"):
         if isinstance(prior_artifacts.get(name), dict):
             context[name] = prior_artifacts[name]
     cap = _num(_meta(context.get("proposal_packet")).get("generated_cap_seconds"))

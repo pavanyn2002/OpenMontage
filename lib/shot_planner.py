@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
 from lib.narration_timing import Span, Word
+from lib.visual_hints import visual_hint
 
 PAUSE_SECONDS = 0.2
 _CLAUSE_MARKS = (",", ";", ":", "—", "–", "-")
@@ -67,14 +68,19 @@ class Shot:
         return {**scene, **extra}
 
     def to_slot(self, **extra: Any) -> dict[str, Any]:
-        """The timing part of a ``scene_plan.metadata.slots[]`` entry; the
-        caller adds slot_id, queries, must_be_authentic and fallback."""
+        """The timing part of a ``scene_plan.metadata.slots[]`` entry, plus a
+        ``visual_hint`` for b-roll shots; the caller adds slot_id, queries,
+        must_be_authentic and fallback."""
         slot = {
             "scene_id": self.id,
             "chapter_id": self.chapter_id,
             "narration": self.narration,
             "duration_seconds": self.duration,
         }
+        if self.kind != "title_card":
+            # Explanatory lines (distances, lists, routes, dates) read better as
+            # an animated diagram than as one more still; see lib/visual_hints.
+            slot.update(visual_hint(self.narration))
         return {**slot, **extra}
 
 
