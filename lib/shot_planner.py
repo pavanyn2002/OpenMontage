@@ -54,6 +54,29 @@ class Shot:
             "narration": self.narration,
         }
 
+    def to_scene(self, description: str = "", **extra: Any) -> dict[str, Any]:
+        """A ``scene_plan.scenes[]`` entry. The scene schema rejects unknown
+        keys, so narration / chapter / duration go in :meth:`to_slot` instead."""
+        scene = {
+            "id": self.id,
+            "type": "text_card" if self.kind == "title_card" else "broll",
+            "description": description,
+            "start_seconds": self.start,
+            "end_seconds": self.end,
+        }
+        return {**scene, **extra}
+
+    def to_slot(self, **extra: Any) -> dict[str, Any]:
+        """The timing part of a ``scene_plan.metadata.slots[]`` entry; the
+        caller adds slot_id, queries, must_be_authentic and fallback."""
+        slot = {
+            "scene_id": self.id,
+            "chapter_id": self.chapter_id,
+            "narration": self.narration,
+            "duration_seconds": self.duration,
+        }
+        return {**slot, **extra}
+
 
 @dataclass(frozen=True)
 class _Region:

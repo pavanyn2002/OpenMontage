@@ -166,6 +166,24 @@ def test_shot_to_dict_uses_scene_plan_field_names():
                                "narration", "chapter_id"}
 
 
+def test_to_scene_is_schema_valid_scene_plan_entry():
+    """scene-director builds scenes from to_scene(); a full scene_plan built
+    that way must pass the scene_plan schema (scenes reject unknown keys)."""
+    from schemas.artifacts import validate_artifact
+
+    timing = merge_chapters([ChapterAudio(id="ch1", duration=10.0, words=(Word("Hi.", 4.0, 9.0),))])
+    shots = _plan(timing)
+
+    scenes = [s.to_scene(description="container ship aerial") for s in shots]
+    validate_artifact("scene_plan", {"version": "1.0", "scenes": scenes})
+
+    slot = shots[1].to_slot()
+    assert slot["scene_id"] == shots[1].id
+    assert slot["narration"] == shots[1].narration
+    assert slot["duration_seconds"] == shots[1].duration
+    assert slot["chapter_id"] == "ch1"
+
+
 def test_invalid_hold_settings_raise():
     with pytest.raises(ValueError):
         plan_shots([], min_hold=5.0, max_hold=4.0)

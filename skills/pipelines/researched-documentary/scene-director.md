@@ -25,8 +25,15 @@ from lib.narration_timing import Timing, sentence_spans
 from lib.shot_planner import plan_shots
 timing = Timing.load("projects/<id>/assets/narration/timing.json")
 shots = plan_shots(sentence_spans(timing.words, script_text), chapter_bounds=timing.chapters)
-scenes = [s.to_dict() for s in shots]   # type, start/end/duration_seconds, narration, chapter_id
+scenes = [s.to_scene(description="...", script_section_id="...") for s in shots]
+slots = [s.to_slot(slot_id="s001", queries=[...], must_be_authentic=False, fallback="still_image")
+         for s in shots if s.kind == "broll"]
 ```
+
+`to_scene` gives a schema-valid scene: id, type, description, start/end seconds.
+`to_slot` gives the slot's `scene_id`, `chapter_id`, `narration` and
+`duration_seconds`. Keep `narration` and chapter information on slots and
+`metadata.chapters`, never on scenes, because the scene schema rejects unknown keys.
 
 Adjust a boundary only for a clear editorial reason, such as holding an emotional
 beat. Keep the result contiguous. The planner follows these hold rules:
