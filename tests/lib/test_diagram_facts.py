@@ -1,6 +1,8 @@
 """Numbers drawn in a diagram must come from the fact-checked script or evidence."""
 from __future__ import annotations
 
+import pytest
+
 from lib.diagram_facts import diagram_numbers, reference_texts, unsupported_diagram_numbers
 
 SCRIPT = {"sections": [{"id": "s1", "text": (
@@ -34,9 +36,10 @@ class TestDiagramNumbers:
         cut = _diagram("d", {"type": "counter", "from": 0, "to": 24, "suffix": " billion km"})
         assert [n.value for n in diagram_numbers(cut)] == [24_000_000_000]
 
-    def test_counter_start_value_is_not_a_claim(self):
+    def test_counter_start_value_is_read_too(self):
+        # The renderer prints both ends of the counter's scale.
         cut = _diagram("d", {"type": "counter", "from": 1977, "to": 2012})
-        assert [n.value for n in diagram_numbers(cut)] == [2012]
+        assert [n.value for n in diagram_numbers(cut)] == [2012, 1977]
 
     def test_timeline_years_and_labels(self):
         cut = _diagram("d", {"type": "timeline", "events": [
@@ -123,3 +126,55 @@ class TestUnsupported:
     def test_no_references_means_no_judgement(self):
         cut = _diagram("c", {"type": "counter", "from": 0, "to": 900})
         assert unsupported_diagram_numbers([cut], []) == []
+
+
+class TestReviewFindings:
+    """Gaps an independent review found, each a concrete wrong verdict."""
+
+    def test_years_must_match_exactly(self):
+        refs = ["Voyager 1 launched in 1977."]
+        assert unsupported_diagram_numbers([_diagram("t", {"type": "timeline", "events": [
+            {"year": 2012, "label": "Interstellar"}]})], refs)
+        assert unsupported_diagram_numbers([_diagram("m", {"type": "solar_map", "bodies": [
+            {"name": "Jupiter", "orbit_au": 5.2}], "year_to": 1990})], ["It reached Neptune in 2025."])
+
+    def test_whole_thousands_must_match_exactly(self):
+        assert unsupported_diagram_numbers([_diagram("c", {"type": "counter", "to": 1020})], ["About 1,000 people."])
+
+    def test_scaled_values_keep_the_rounding_tolerance(self):
+        cut = _diagram("c", {"type": "counter", "to": 24, "suffix": " billion km"})
+        assert unsupported_diagram_numbers([cut], ["It is now 23.8 billion km away."]) == []
+
+    @pytest.mark.parametrize("label", ["About 22 hours one way", "Over 45 years in flight", "Nearly 40 percent"])
+    def test_quantities_after_a_capitalised_word_are_checked(self, label):
+        cut = _diagram("s", {"type": "signal_travel", "from_label": "Voyager 1", "to_label": "Earth",
+                             "travel_label": label})
+        assert unsupported_diagram_numbers([cut], _refs())
+
+    def test_a_quantity_listed_after_a_name_is_checked(self):
+        cut = _diagram("c", {"type": "counter", "to": 0, "label": "Voyager 1, 24 billion km"})
+        assert [n.value for n in diagram_numbers(cut)] == [24e9]
+
+    def test_years_inside_reference_dates_back_a_timeline(self):
+        cut = _diagram("t", {"type": "timeline", "events": [{"year": 1977, "label": "Launch"}]})
+        assert unsupported_diagram_numbers([cut], ["Voyager 1 launched on September 5, 1977."]) == []
+        assert unsupported_diagram_numbers([cut], ["It launched in September 1977."]) == []
+
+    def test_years_inside_diagram_dates_are_checked(self):
+        cut = _diagram("t", {"type": "timeline", "events": [{"year": "1977", "label": "Saturn, November 12, 1980"}]})
+        assert 1980 in [n.value for n in diagram_numbers(cut)]
+
+    def test_both_ends_of_a_range_are_checked_and_can_back_a_number(self):
+        cut = _diagram("t", {"type": "timeline", "events": [{"year": 1977, "label": "Mission 1977-2099"}]})
+        assert any("2099" in v for v in unsupported_diagram_numbers([cut], ["It launched in 1977."]))
+        ok = _diagram("t", {"type": "timeline", "events": [{"year": 2030, "label": "Power runs out"}]})
+        assert unsupported_diagram_numbers([ok], ["Instruments run from 1977 to 2030."]) == []
+
+    @pytest.mark.parametrize("to, shown", [(24000000000.0, 24e9), (1234567.0, 1234567.0), (2.5, 2.5)])
+    def test_large_float_counters_are_read_as_one_number(self, to, shown):
+        assert [n.value for n in diagram_numbers(_diagram("c", {"type": "counter", "to": to}))] == [shown]
+
+    def test_counter_start_value_on_the_scale_is_checked(self):
+        cut = _diagram("c", {"type": "counter", "from": 12, "to": 55, "suffix": " languages"})
+        assert any("12" in v for v in unsupported_diagram_numbers([cut], _refs()))
+

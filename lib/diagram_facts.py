@@ -9,8 +9,8 @@ claim smuggled in through the edit.
 
 What counts as a stated number in a diagram:
 
-* ``counter``: the end value with its prefix/suffix/unit (``to`` + scale words);
-  the start value is animation, not a claim.
+* ``counter``: the end value with its prefix/suffix/unit (``to`` + scale words),
+  and the start value, which the renderer prints at the left of its scale.
 * ``timeline``: every event year and label.
 * ``solar_map``: ``year_from`` / ``year_to``. Orbit radii are drawing scale.
 * every diagram: ``travel_label``, ``label``, words, annotation labels, and the
@@ -18,8 +18,10 @@ What counts as a stated number in a diagram:
 
 Not checked: endpoint names, path names, coordinates, and designators that are
 part of a name ("Voyager 2", "Apollo 11"). Values 0 and 1 are too trivial to
-check ("one way"). Whole numbers under 1000 must match exactly; larger or
-decimal values may differ by 2% (rounding).
+check ("one way"). Whole numbers (years included) must match exactly; scaled
+values of a million or more and decimals may differ by 2% (rounding). Both ends
+of a range count, on either side, and years inside dates ("September 5, 1977")
+count as years.
 """
 
 from __future__ import annotations
@@ -28,19 +30,32 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from lib.claim_evidence import extract_numbers
+from lib.claim_evidence import extract_dates, extract_numbers
 
 # A claim's text, rewrite and supporting excerpts back a diagram only when the
 # claim survived fact-checking.
 _USABLE_VERDICTS = frozenset({"supported", "corrected", "softened"})
 _RELATIVE_TOLERANCE = 0.02
-# Below this, whole numbers are counted, not rounded: 99 is not "one hundred".
-_EXACT_BELOW = 1000
+# Whole numbers below this are counted, not rounded: 99 is not "one hundred",
+# 2012 is not 1977. Scaled values ("24 billion") may be rounded.
+_EXACT_BELOW = 1_000_000
 _TRIVIAL_VALUES = frozenset({0.0, 1.0})
-# "Voyager 2", "Apollo 11", "Pioneer 10": a capitalised word then a short integer.
-_DESIGNATOR_RE = re.compile(r"\b([A-Z][A-Za-z]+)[ -](\d{1,2})\b(?![.,]\d)")
+# A number followed by one of these is a quantity, never part of a name.
+_QUANTITY_AFTER = (
+    r"(?!\s*(?i:%|percent|per\s+cent|thousand|million|billion|trillion|"
+    r"(?:hour|day|year|minute|second|week|month|decade|centur(?:y|ie)|km|kilomet(?:er|re)|mile|met(?:er|re)|"
+    r"kg|kilogram|ton(?:ne)?|language|image|picture|song|pulsar|person|time|light|au|degree|planet|moon)s?\b|people\b))"
+)
+# "Voyager 2", "Apollo 11", "Pioneer 10": a capitalised name then a short integer.
+_DESIGNATOR_RE = re.compile(r"\b([A-Z][A-Za-z]+)[ -](\d{1,2})\b(?![.,]\d)" + _QUANTITY_AFTER)
 # ...and the designators listed after one: "Pioneer 10 and 11", "Voyager 1, 2".
-_DESIGNATOR_LIST_RE = re.compile(r"(#+)(\s*(?:,|and|&)\s*)(\d{1,2})\b(?![.,]\d)")
+_DESIGNATOR_LIST_RE = re.compile(r"(#+)(\s*(?:,|and|&)\s*)(\d{1,2})\b(?![.,]\d)" + _QUANTITY_AFTER)
+# Capitalised words that start a quantity, not a name ("About 22 hours").
+_NOT_NAMES = frozenset("""
+about over under nearly almost around roughly some only just approximately exactly barely more less
+fewer than up in by for at of to from since after before until within each every the a an and or with
+is are was were its it on top first last all page step
+""".split())
 
 
 @dataclass(frozen=True)
@@ -58,11 +73,20 @@ def _dicts(value: Any) -> list[dict]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
-def _counter_text(diagram: Mapping[str, Any]) -> str:
-    end = diagram.get("to")
+def _plain_number(value: float, decimals: Any) -> str:
+    """The number as the renderer prints it, without exponent notation."""
+    if isinstance(decimals, int) and not isinstance(decimals, bool) and 0 <= decimals <= 6:
+        return f"{value:.{decimals}f}"
+    if float(value).is_integer():
+        return str(int(value))
+    return format(value, "f").rstrip("0").rstrip(".")
+
+
+def _counter_text(diagram: Mapping[str, Any], key: str = "to") -> str:
+    end = diagram.get(key)
     if isinstance(end, bool) or not isinstance(end, (int, float)):
         return ""
-    parts = [_text(diagram.get("prefix")), f"{end:g}" if isinstance(end, float) else str(end),
+    parts = [_text(diagram.get("prefix")), _plain_number(end, diagram.get("decimals")),
              _text(diagram.get("suffix")), _text(diagram.get("unit"))]
     # Suffixes are often written with their own leading space (" billion km").
     return re.sub(r"\s+", " ", "".join(p if i == 1 else f" {p}" for i, p in enumerate(parts) if p)).strip()
@@ -75,6 +99,7 @@ def _stated_fields(cut: Mapping[str, Any]) -> list[tuple[str, str]]:
     kind = diagram.get("type")
     if kind == "counter":
         fields.append(("counter", _counter_text(diagram)))
+        fields.append(("counter.from", _counter_text(diagram, "from")))
     for i, event in enumerate(_dicts(diagram.get("events"))):
         fields.append((f"events[{i}].year", str(event.get("year", ""))))
         fields.append((f"events[{i}].label", _text(event.get("label"))))
@@ -94,7 +119,10 @@ def _stated_fields(cut: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 def mask_designators(text: str) -> str:
     """Hide the numbers in names such as "Voyager 2" or "Pioneer 10 and 11"."""
-    masked = _DESIGNATOR_RE.sub(lambda m: f"{m.group(1)} {'#' * len(m.group(2))}", text)
+    masked = _DESIGNATOR_RE.sub(
+        lambda m: m.group(0) if m.group(1).lower() in _NOT_NAMES else f"{m.group(1)} {'#' * len(m.group(2))}",
+        text,
+    )
     previous = None
     while previous != masked:
         previous = masked
@@ -102,14 +130,25 @@ def mask_designators(text: str) -> str:
     return masked
 
 
+def _values(text: str) -> list[tuple[str, float]]:
+    """(raw, value) for every number in text: both ends of ranges, and the
+    years of dates (which extract_numbers leaves out)."""
+    masked = mask_designators(text)
+    values: list[tuple[str, float]] = []
+    for mention in extract_numbers(masked):
+        values.append((mention.raw, mention.value))
+        if mention.high is not None:
+            values.append((mention.raw, mention.high))
+    values += [(date.raw, float(date.year)) for date in extract_dates(masked) if date.year is not None]
+    return values
+
+
 def diagram_numbers(cut: Mapping[str, Any]) -> list[DiagramNumber]:
     """The non-trivial numbers a diagram cut states, in field order."""
-    found: list[DiagramNumber] = []
-    for field, text in _stated_fields(cut):
-        for mention in extract_numbers(mask_designators(text)):
-            if mention.value not in _TRIVIAL_VALUES:
-                found.append(DiagramNumber(mention.raw, mention.value, field))
-    return found
+    return [DiagramNumber(raw, value, field)
+            for field, text in _stated_fields(cut)
+            for raw, value in _values(text)
+            if value not in _TRIVIAL_VALUES]
 
 
 def reference_texts(script: Any, fact_check_report: Any) -> list[str]:
@@ -135,7 +174,7 @@ def _same_value(a: float, b: float) -> bool:
 
 
 def _reference_values(references: Iterable[str]) -> list[float]:
-    return [m.value for text in references for m in extract_numbers(text)]
+    return [value for text in references for _, value in _values(text)]
 
 
 def unsupported_diagram_numbers(cuts: Iterable[Mapping[str, Any]], references: list[str]) -> list[str]:

@@ -20,6 +20,8 @@ def _cut(cid: str, seconds: float, *, source: str = "", type_: str | None = None
     return cut
 
 
+COUNTER = {"type": "counter", "to": 55, "suffix": " languages"}
+
 MANIFEST = {
     "assets": [
         {"id": "clip_a", "type": "video", "path": "assets/video/a.mp4"},
@@ -38,9 +40,26 @@ class TestClassifyCut:
     def test_cut_without_source_is_a_card(self):
         assert classify_cut(_cut("t", 3), {}) == "card"
 
-    @pytest.mark.parametrize("type_", ["diagram", "stat_card", "bar_chart"])
-    def test_animated_graphics_count_as_motion(self, type_):
-        assert classify_cut(_cut("d", 4, type_=type_), {}) == "graphic"
+    def test_drawable_diagram_and_stat_card_count_as_motion(self):
+        assert classify_cut(_cut("d", 4, type_="diagram", diagram={"type": "counter", "to": 55}), {}) == "graphic"
+        assert classify_cut(_cut("s", 4, type_="stat_card", value="73%"), {}) == "graphic"
+
+    @pytest.mark.parametrize("cut", [
+        _cut("d", 4, type_="diagram", diagram={"type": "counter", "to": "24"}),   # renderer can't draw it
+        _cut("d", 4, type_="diagram", diagram={"type": "pie"}),
+        _cut("d", 4, type_="diagram"),
+        _cut("a", 4, type_="diagram", diagram={"type": "annotated_image", "annotations": [{"x": 0.5, "y": 0.5, "label": "x"}]}),
+        _cut("s", 4, type_="stat_card"),
+        _cut("b", 4, type_="bar_chart"),
+    ])
+    def test_graphics_the_renderer_draws_as_static_title_cards_are_cards(self, cut):
+        assert classify_cut(cut, {}) == "card"
+
+    def test_annotated_image_with_a_still_is_a_graphic(self):
+        assets = motion_mix_report({"cuts": []}, MANIFEST).assets_by_ref
+        cut = _cut("a", 4, type_="diagram", source="still_a",
+                   diagram={"type": "annotated_image", "annotations": [{"x": 0.5, "y": 0.5, "label": "x"}]})
+        assert classify_cut(cut, assets) == "graphic"
 
     def test_image_extension_is_a_still(self):
         assert classify_cut(_cut("s", 4, source="/x/photo.JPG"), {}) == "still"
@@ -53,6 +72,20 @@ class TestClassifyCut:
         assert classify_cut(_cut("a", 4, source="clip_a"), assets) == "video"
         assert classify_cut(_cut("b", 4, source="still_a"), assets) == "still"
 
+    def test_source_missing_from_the_manifest_gets_no_motion_credit(self):
+        assets = motion_mix_report({"cuts": []}, MANIFEST).assets_by_ref
+        assert classify_cut(_cut("x", 4, source="/elsewhere/unknown.mp4"), assets) == "still"
+
+    def test_prerendered_still_matched_by_name_to_its_image_stays_a_still(self):
+        # v1 of the Voyager film: kenburns/<shot>.mp4 rendered from images/<shot>.jpg, unlisted.
+        assets = motion_mix_report({"cuts": []}, MANIFEST).assets_by_ref
+        assert classify_cut(_cut("k", 4, source="C:/proj/assets/video/kenburns_v1/a.mp4"), assets) == "still"
+
+    def test_relative_source_matches_an_absolute_manifest_path(self):
+        manifest = {"assets": [{"id": "v", "type": "video", "path": "C:/proj/assets/video/a.mp4"}]}
+        assets = motion_mix_report({"cuts": []}, manifest).assets_by_ref
+        assert classify_cut(_cut("v", 4, source="assets/video/a.mp4"), assets) == "video"
+
     def test_prerendered_still_resolved_by_path_stays_a_still(self):
         assets = motion_mix_report({"cuts": []}, MANIFEST).assets_by_ref
         source = "C:\\proj\\assets\\video\\kenburns\\a.mp4"
@@ -64,7 +97,7 @@ class TestReport:
         edit = {"cuts": [
             _cut("title", 3, type_="text_card"),
             _cut("v", 4, source="a.mp4"),
-            _cut("d", 2, type_="diagram"),
+            _cut("d", 2, type_="diagram", diagram=COUNTER),
             _cut("s", 4, source="a.jpg"),
         ]}
         report = motion_mix_report(edit)
@@ -133,7 +166,7 @@ class TestViolations:
     def test_balanced_edit_passes(self):
         cuts = [
             _cut("v1", 4, source="1.mp4"), _cut("s1", 4, source="1.jpg"),
-            _cut("d1", 4, type_="diagram"), _cut("s2", 4, source="2.jpg"),
+            _cut("d1", 4, type_="diagram", diagram=COUNTER), _cut("s2", 4, source="2.jpg"),
             _cut("v2", 4, source="2.mp4"),
         ]
         assert motion_mix_violations({"cuts": cuts}) == []

@@ -10,12 +10,18 @@ edit gate:
 Each primary-layer cut is one of:
 
 ``video``    real footage (a clip or a video asset)
-``graphic``  an animated diagram, chart or stat card: counts as motion
+``graphic``  a diagram CinematicRenderer can draw, or a stat card with a
+             value: counts as motion
 ``still``    a photograph or other image, with or without a Ken Burns move,
              including a still pre-rendered to an mp4 (the asset manifest
-             records its type as ``image``)
-``card``     a title or text card: excluded from the ratio and skipped (it
-             neither breaks nor extends a run of stills)
+             records its type as ``image``, or the file shares its name with
+             an image asset). A source the manifest does not list counts as a
+             still: unknown footage never earns motion credit.
+``card``     a title or text card, and anything the documentary renderer
+             draws as a static title card instead (an undrawable diagram, a
+             stat card without a value, chart types it has no scene for):
+             excluded from the ratio and skipped (it neither breaks nor
+             extends a run of stills)
 
 Footage time = video + graphic + still seconds. A project tunes the rule in
 ``proposal_packet.metadata.motion_mix``:
@@ -33,11 +39,13 @@ DEFAULT_MAX_CONSECUTIVE_STILLS = 2
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"})
 CARD_TYPES = frozenset({"text_card", "title", "title_card", "hero_title", "callout", "section_title"})
-GRAPHIC_TYPES = frozenset({
-    "diagram", "stat_card", "stat", "bar_chart", "line_chart", "pie_chart", "kpi_grid",
-    "comparison", "progress_bar",
+# CinematicRenderer has no scene for these and draws a static title card.
+UNDRAWN_GRAPHIC_TYPES = frozenset({
+    "bar_chart", "line_chart", "pie_chart", "kpi_grid", "comparison", "progress_bar",
 })
+STAT_TYPES = frozenset({"stat_card", "stat"})
 STILL_ASSET_TYPES = frozenset({"image", "diagram"})
+MOTION_ASSET_TYPES = frozenset({"video", "animation"})
 
 
 @dataclass(frozen=True)
@@ -101,7 +109,7 @@ def _norm_path(path: str) -> str:
 
 
 def _asset_index(manifest: Any) -> dict[str, dict]:
-    """Assets keyed by id and by normalised path (and its path tail)."""
+    """Assets keyed by id and by normalised path."""
     index: dict[str, dict] = {}
     assets = manifest.get("assets") if isinstance(manifest, dict) else None
     for asset in assets if isinstance(assets, list) else []:
@@ -120,24 +128,51 @@ def _lookup(source: str, assets_by_ref: Mapping[str, dict]) -> Optional[dict]:
     norm = _norm_path(source)
     if norm in assets_by_ref:
         return assets_by_ref[norm]
-    # An absolute render path ending in a manifest's relative path.
-    return next((a for key, a in assets_by_ref.items() if "/" in key and norm.endswith("/" + key)), None)
+    # One path is the other plus leading folders (absolute vs project-relative).
+    for key, asset in assets_by_ref.items():
+        if "/" in key and (norm.endswith("/" + key) or key.endswith("/" + norm)):
+            return asset
+    # A still pre-rendered to a clip under the same name ("kenburns/ch1_shot01.mp4"
+    # for "images/ch1_shot01.jpg") is still that still.
+    stem = PurePath(norm).stem
+    return next((a for key, a in assets_by_ref.items()
+                 if "/" in key and a.get("type") in STILL_ASSET_TYPES and PurePath(key).stem == stem), None)
+
+
+def _is_image(source: str, asset: Optional[dict]) -> bool:
+    if asset is not None:
+        return asset.get("type") in STILL_ASSET_TYPES
+    return PurePath(source.split("?")[0]).suffix.lower() in IMAGE_EXTENSIONS
+
+
+def _graphic_class(cut: Mapping[str, Any], cut_type: str, source: str,
+                   assets_by_ref: Mapping[str, dict]) -> str:
+    """``graphic`` when the documentary renderer animates the cut, else ``card``."""
+    if cut_type in STAT_TYPES:
+        return "graphic" if str(cut.get("value") or "").strip() else "card"
+    if cut_type in UNDRAWN_GRAPHIC_TYPES:
+        return "card"
+    # Same check the renderer adapter uses to fall back to a title card.
+    from tools.video.cinematic_diagrams import diagram_problem
+
+    has_image = bool(source) and _is_image(source, _lookup(source, assets_by_ref))
+    return "graphic" if diagram_problem(dict(cut), has_image) is None else "card"
 
 
 def classify_cut(cut: Mapping[str, Any], assets_by_ref: Mapping[str, dict]) -> str:
     """``video`` | ``graphic`` | ``still`` | ``card`` (see module docstring)."""
     cut_type = str(cut.get("type") or "").lower()
-    if cut_type in GRAPHIC_TYPES:
-        return "graphic"
     source = str(cut.get("source") or "").strip()
+    if cut_type == "diagram" or cut_type in STAT_TYPES or cut_type in UNDRAWN_GRAPHIC_TYPES:
+        return _graphic_class(cut, cut_type, source, assets_by_ref)
     if cut_type in CARD_TYPES or not source:
         return "card"
     asset = _lookup(source, assets_by_ref)
-    if asset is not None and asset.get("type") in STILL_ASSET_TYPES:
-        return "still"
-    if asset is not None and asset.get("type") in ("video", "animation"):
-        return "video"
-    return "still" if PurePath(source.split("?")[0]).suffix.lower() in IMAGE_EXTENSIONS else "video"
+    if asset is not None:
+        return "video" if asset.get("type") in MOTION_ASSET_TYPES else "still"
+    if assets_by_ref:
+        return "still"  # not in the manifest: no motion credit for unknown footage
+    return "still" if _is_image(source, None) else "video"
 
 
 def _cut_seconds(cut: Mapping[str, Any]) -> float:
