@@ -48,6 +48,13 @@ from .base import Candidate, SearchFilters, hydrate_all
 _SEARCH_URL = "https://images-api.nasa.gov/search"
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9._\-]+")
 
+# Video rendition tags, first present wins. ``~orig`` is the mission's
+# master file and can run to gigabytes; a 3-6 s b-roll shot only needs the
+# ``~large`` (typically 1080p/720p H.264) or ``~medium`` derivative. ``orig``
+# stays ahead of ``small`` so an item with no mid-size derivative still
+# yields a usable resolution; the caller's size cap guards that case.
+VIDEO_RENDITION_PREFERENCE: tuple[str, ...] = ("large", "medium", "orig", "small", "mobile")
+
 
 class NasaSource:
     """Adapter for images.nasa.gov.
@@ -230,14 +237,14 @@ class NasaSource:
 
 
 def _pick_video_url(file_urls: list[str]) -> str:
-    """Pick the best video rendition from a NASA asset manifest.
+    """Pick a video rendition from a NASA asset manifest.
 
     NASA file URLs follow a ``<nasa_id>~<tag>.<ext>`` naming convention
     where tag is one of: ``orig``, ``large``, ``medium``, ``small``,
-    ``preview``, ``thumb``. Preference order (best quality first):
-    orig → large → medium → small. We skip previews and thumbnails.
+    ``mobile``, ``preview``, ``thumb``. Order follows
+    `VIDEO_RENDITION_PREFERENCE`. We skip previews and thumbnails.
     """
-    priority = ("orig", "large", "medium", "small")
+    priority = VIDEO_RENDITION_PREFERENCE
     buckets: dict[str, list[str]] = {p: [] for p in priority}
     for url in file_urls:
         lower = url.lower()
