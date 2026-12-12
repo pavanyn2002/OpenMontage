@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from lib.http_retry import download_to_path, get_with_retry
 from .base import Candidate, SearchFilters
 
 
@@ -81,7 +82,6 @@ class PexelsSource:
         builder is responsible for deciding whether to call this at
         all.
         """
-        import requests  # lazy — avoid pulling requests at import time
 
         if not candidate.download_url:
             raise ValueError(
@@ -91,17 +91,12 @@ class PexelsSource:
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with requests.get(
+        download_to_path(
             candidate.download_url,
+            out_path,
             headers={"User-Agent": _PEXELS_USER_AGENT},
-            stream=True,
             timeout=120,
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        )
         return out_path
 
     # ------------------------------------------------------------------
@@ -123,8 +118,6 @@ class PexelsSource:
     def _search_videos(
         self, query: str, filters: SearchFilters
     ) -> list[Candidate]:
-        import requests  # lazy
-
         params: dict[str, Any] = {
             "query": query,
             "per_page": max(1, min(filters.per_page, 80)),
@@ -133,7 +126,7 @@ class PexelsSource:
         if filters.orientation:
             params["orientation"] = filters.orientation
 
-        r = requests.get(
+        r = get_with_retry(
             _VIDEO_SEARCH_URL,
             headers=self._headers(),
             params=params,
@@ -191,8 +184,6 @@ class PexelsSource:
     def _search_images(
         self, query: str, filters: SearchFilters
     ) -> list[Candidate]:
-        import requests  # lazy
-
         params: dict[str, Any] = {
             "query": query,
             "per_page": max(1, min(filters.per_page, 80)),
@@ -201,7 +192,7 @@ class PexelsSource:
         if filters.orientation:
             params["orientation"] = filters.orientation
 
-        r = requests.get(
+        r = get_with_retry(
             _IMAGE_SEARCH_URL,
             headers=self._headers(),
             params=params,

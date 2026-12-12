@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from lib.http_retry import download_to_path, get_with_retry
 from .base import Candidate, SearchFilters
 
 
@@ -36,8 +37,6 @@ class UnsplashSource:
         return bool(os.environ.get("UNSPLASH_ACCESS_KEY"))
 
     def search(self, query: str, filters: SearchFilters) -> list[Candidate]:
-        import requests  # lazy
-
         kind = (filters.kind or "video").lower()
         if kind == "video":
             return []
@@ -52,7 +51,7 @@ class UnsplashSource:
         if orientation:
             params["orientation"] = orientation
 
-        r = requests.get(
+        r = get_with_retry(
             _SEARCH_URL,
             params=params,
             headers=self._headers(),
@@ -70,25 +69,18 @@ class UnsplashSource:
         return out
 
     def download(self, candidate: Candidate, out_path: Path) -> Path:
-        import requests  # lazy
-
         if not candidate.download_url:
             raise ValueError(f"Candidate {candidate.clip_id} has no download_url")
 
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with requests.get(
+        download_to_path(
             candidate.download_url,
-            stream=True,
+            out_path,
             timeout=180,
             headers={"User-Agent": _USER_AGENT},
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        )
         return out_path
 
     def _headers(self) -> dict[str, str]:

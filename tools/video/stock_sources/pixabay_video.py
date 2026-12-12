@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from lib.http_retry import download_to_path, get_with_retry
 from .base import Candidate, SearchFilters
 
 
@@ -48,8 +49,6 @@ class PixabayVideoSource:
         return bool(os.environ.get("PIXABAY_API_KEY", "").strip())
 
     def search(self, query: str, filters: SearchFilters) -> list[Candidate]:
-        import requests
-
         kind = (filters.kind or "video").lower()
         if kind == "image":
             return []  # video-only adapter
@@ -66,7 +65,7 @@ class PixabayVideoSource:
         if filters.max_duration is not None:
             params["max_duration"] = int(filters.max_duration)
 
-        r = requests.get(_API_URL, params=params, timeout=30)
+        r = get_with_retry(_API_URL, params=params, timeout=30)
         r.raise_for_status()
         data = r.json()
         hits = data.get("hits", []) or []
@@ -109,19 +108,10 @@ class PixabayVideoSource:
         return out
 
     def download(self, candidate: Candidate, out_path: Path) -> Path:
-        import requests
-
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with requests.get(
-            candidate.download_url, stream=True, timeout=120
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        download_to_path(candidate.download_url, out_path, timeout=120)
         return out_path
 
 

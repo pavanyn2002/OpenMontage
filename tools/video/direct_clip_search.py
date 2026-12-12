@@ -30,6 +30,24 @@ What it does per query
 4. Return full metadata: paths, durations, sources, thumbnails.
 
 No CLIP model. No embeddings. No corpus index. Just files on disk.
+
+Failure reporting
+-----------------
+A source that could not be searched is not a source with no footage.
+Adapters retry transient failures (`lib/http_retry.py`) and then raise;
+the result payload carries:
+
+- `source_errors`: `{source: "<kind>: <ExcType>: <message>"}` where kind
+  is transport, auth, rate_limit, server, client or error.
+- `search_failed_queries`: `[{query, slot_id, sources}]` for queries where
+  at least one source failed and none answered. For these slots "no clips"
+  is unknown, not established: retry before falling back to generation.
+- `all_sources_failed`: True when every search attempt failed. The result
+  is then `success=False` with an explanatory `error`, matching the
+  fail-closed convention of `corpus_builder` and of the timeout path.
+- `skipped_sources`: sources dropped for the rest of the run after a
+  rejected key (one 401/403) or two consecutive transport/server/rate-limit
+  failures, so a dead host cannot stall the run query after query.
 """
 from __future__ import annotations
 
@@ -252,6 +270,7 @@ class DirectClipSearch(BaseTool):
                 get_source,
                 source_summary,
             )
+            from tools.video.stock_sources.base import SearchFailureTracker
 
             output_dir = Path(inputs["output_dir"])
             queries: list[dict] = list(inputs["queries"])
@@ -313,6 +332,7 @@ class DirectClipSearch(BaseTool):
             skipped = 0
             per_source_counts: dict[str, int] = {s.name: 0 for s in sources}
             queries_started = 0
+            failures = SearchFailureTracker()
 
             def timeout_result(
                 *,
@@ -343,6 +363,7 @@ class DirectClipSearch(BaseTool):
                         "resolved_sources": [s.name for s in sources],
                         "clips": downloaded,
                         "errors": errors[:25],
+                        **failures.as_data(),
                         "elapsed_seconds": round(elapsed, 2),
                         "timeout_seconds": timeout_seconds,
                     },
@@ -362,6 +383,7 @@ class DirectClipSearch(BaseTool):
                 slot_id = q_spec.get("slot_id", "")
                 kind = q_spec.get("kind", "video")
                 collected_for_query = 0
+                failures.start_query(query, slot_id)
 
                 filters = SearchFilters(
                     kind=kind,
@@ -379,6 +401,10 @@ class DirectClipSearch(BaseTool):
                     if collected_for_query >= clips_per_query:
                         break
 
+                    if failures.is_tripped(src.name):
+                        failures.record_skip(src.name)
+                        continue
+
                     try:
                         with _requests_deadline(deadline):
                             candidates = src.search(query, filters)
@@ -389,9 +415,10 @@ class DirectClipSearch(BaseTool):
                             "phase": "search",
                             "source": src.name,
                             "query": query,
-                            "error": f"{type(e).__name__}: {e}",
+                            "error": failures.record_failure(src.name, e),
                         })
                         continue
+                    failures.record_success(src.name)
 
                     for cand in candidates:
                         if timed_out():
@@ -519,10 +546,17 @@ class DirectClipSearch(BaseTool):
                             except Exception:
                                 pass  # thumbnail failure is non-fatal
 
+                failures.end_query()
+
             elapsed = time.time() - start
 
+            # Every search raised: the run learned nothing about whether
+            # footage exists, so it must not read as an empty success that
+            # sends the slots to paid generation.
+            all_failed = failures.all_sources_failed
             return ToolResult(
-                success=True,
+                success=not all_failed,
+                error=failures.summary_error() if all_failed else None,
                 data={
                     "output_dir": str(output_dir),
                     "clips_downloaded": len([d for d in downloaded if not d.get("skipped_existing")]),
@@ -533,6 +567,7 @@ class DirectClipSearch(BaseTool):
                     "resolved_sources": [s.name for s in sources],
                     "clips": downloaded,
                     "errors": errors[:25],
+                    **failures.as_data(),
                 },
                 cost_usd=0.0,
                 duration_seconds=round(elapsed, 2),
@@ -585,11 +620,15 @@ def _requests_deadline(deadline: float):
     """Clamp adapter requests calls to the direct-search deadline.
 
     Stock-source adapters are intentionally simple and call `requests.get`
-    directly. Keeping the deadline wrapper here avoids widening every adapter
+    (through `lib.http_retry`, which looks it up at call time). Keeping the deadline wrapper here avoids widening every adapter
     method signature while still preventing streaming downloads from running
-    past the tool-level budget.
+    past the tool-level budget. The same deadline bounds the adapters'
+    retry backoff (`lib.http_retry.deadline_scope`): a retry whose wait
+    would overrun the budget is not attempted.
     """
     import requests
+
+    from lib.http_retry import deadline_scope
 
     original_get = requests.get
 
@@ -609,7 +648,8 @@ def _requests_deadline(deadline: float):
 
     requests.get = get_with_deadline
     try:
-        yield
+        with deadline_scope(deadline):
+            yield
     finally:
         requests.get = original_get
 

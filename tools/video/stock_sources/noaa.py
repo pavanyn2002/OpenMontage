@@ -23,6 +23,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from lib.http_retry import download_to_path, get_with_retry
 from .base import Candidate, SearchFilters, stable_url_id
 
 _log = logging.getLogger(__name__)
@@ -53,7 +54,6 @@ class NOAASource:
             return False
 
     def search(self, query: str, filters: SearchFilters) -> list[Candidate]:
-        import requests
         from bs4 import BeautifulSoup
 
         kind = (filters.kind or "video").lower()
@@ -65,7 +65,7 @@ class NOAASource:
 
         try:
             # NOAA multimedia search
-            r = requests.get(
+            r = get_with_retry(
                 "https://www.noaa.gov/search",
                 params={"query": query, "type": "video"},
                 timeout=30,
@@ -128,7 +128,6 @@ class NOAASource:
 
     def download(self, candidate: Candidate, out_path: Path) -> Path:
         """Download by resolving the detail page for the actual file URL."""
-        import requests
         from bs4 import BeautifulSoup
 
         out_path = Path(out_path)
@@ -142,7 +141,7 @@ class NOAASource:
 
         # Scrape detail page
         try:
-            r = requests.get(
+            r = get_with_retry(
                 detail_url, timeout=30,
                 headers={"User-Agent": "OpenMontage/1.0"},
             )
@@ -186,15 +185,10 @@ class NOAASource:
             raise RuntimeError(f"NOAA download failed for {detail_url}: {e}") from e
 
     def _stream_download(self, url: str, out_path: Path) -> Path:
-        import requests
-
-        with requests.get(
-            url, stream=True, timeout=180,
+        download_to_path(
+            url,
+            out_path,
+            timeout=180,
             headers={"User-Agent": "OpenMontage/1.0"},
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        )
         return out_path

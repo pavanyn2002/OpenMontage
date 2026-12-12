@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from lib.http_retry import download_to_path, get_with_retry
 from .base import Candidate, SearchFilters
 
 
@@ -65,7 +66,6 @@ class WikimediaSource:
         then narrows to 2 distinctive tokens, then to 1 — returning the
         first non-empty video result set.
         """
-        import requests  # lazy
 
         for _label, search_text in _build_search_queries(query, filters.kind):
             params = {
@@ -82,7 +82,7 @@ class WikimediaSource:
                 "inprop": "url",
             }
 
-            r = requests.get(
+            r = get_with_retry(
                 _API_URL,
                 params=params,
                 headers={"User-Agent": _USER_AGENT},
@@ -106,25 +106,18 @@ class WikimediaSource:
         return []
 
     def download(self, candidate: Candidate, out_path: Path) -> Path:
-        import requests  # lazy
-
         if not candidate.download_url:
             raise ValueError(f"Candidate {candidate.clip_id} has no download_url")
 
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with requests.get(
+        download_to_path(
             candidate.download_url,
-            stream=True,
+            out_path,
             timeout=300,
             headers={"User-Agent": _USER_AGENT},
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        )
         return out_path
 
 

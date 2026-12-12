@@ -41,7 +41,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
-from .base import Candidate, SearchFilters
+from lib.http_retry import download_to_path, get_with_retry
+from .base import Candidate, SearchFilters, hydrate_all
 
 
 _SEARCH_URL = "https://images-api.nasa.gov/search"
@@ -82,8 +83,6 @@ class NasaSource:
             "image"  → `media_type=image`
             "any"    → both (NASA accepts repeated ``media_type`` params)
         """
-        import requests  # lazy
-
         kind = (filters.kind or "video").lower()
         media_types: list[str] = []
         if kind in ("video", "any"):
@@ -100,25 +99,18 @@ class NasaSource:
         params.append(("page_size", str(max(1, min(filters.per_page, 100)))))
         params.append(("page", str(max(1, filters.page))))
 
-        r = requests.get(_SEARCH_URL, params=params, timeout=30)
+        r = get_with_retry(_SEARCH_URL, params=params, timeout=30)
         r.raise_for_status()
         data = r.json()
         items = ((data.get("collection") or {}).get("items") or [])
 
-        out: list[Candidate] = []
-        for item in items:
-            cand = self._hydrate_candidate(item, filters)
-            if cand is not None:
-                out.append(cand)
-        return out
+        return hydrate_all(items, lambda item: self._hydrate_candidate(item, filters))
 
     def download(self, candidate: Candidate, out_path: Path) -> Path:
         """Stream the candidate's file to `out_path`.
 
         Same pattern as the other adapters.
         """
-        import requests  # lazy
-
         if not candidate.download_url:
             raise ValueError(
                 f"Candidate {candidate.clip_id} has no download_url"
@@ -127,14 +119,7 @@ class NasaSource:
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with requests.get(
-            candidate.download_url, stream=True, timeout=300
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        download_to_path(candidate.download_url, out_path, timeout=300)
         return out_path
 
     # ------------------------------------------------------------------
@@ -149,10 +134,9 @@ class NasaSource:
         Fetches the per-item asset manifest (``item['href']`` is a
         plain JSON array of file URLs) and picks the best rendition.
         Returns None if the manifest is empty or no playable file
-        exists.
+        exists. A failed manifest fetch raises; `hydrate_all` skips one
+        bad item but raises if every item failed.
         """
-        import requests  # lazy
-
         data_list = item.get("data") or []
         if not data_list:
             return None
@@ -167,12 +151,9 @@ class NasaSource:
         if not asset_href:
             return None
 
-        try:
-            r = requests.get(asset_href, timeout=30)
-            r.raise_for_status()
-            file_urls = r.json()
-        except Exception:
-            return None
+        r = get_with_retry(asset_href, timeout=30)
+        r.raise_for_status()
+        file_urls = r.json()
 
         if not isinstance(file_urls, list) or not file_urls:
             return None

@@ -38,7 +38,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from .base import Candidate, SearchFilters
+from lib.http_retry import download_to_path, get_with_retry
+from .base import Candidate, SearchFilters, hydrate_all
 
 
 _SEARCH_URL = "https://archive.org/advancedsearch.php"
@@ -139,8 +140,6 @@ class ArchiveOrgSource:
         if kind not in ("video", "any"):
             return []
 
-        import requests  # lazy
-
         for _label, solr_q in self._build_queries(query):
             params = [
                 ("q", solr_q),
@@ -157,18 +156,14 @@ class ArchiveOrgSource:
                 ("output", "json"),
             ]
 
-            r = requests.get(_SEARCH_URL, params=params, timeout=30)
+            r = get_with_retry(_SEARCH_URL, params=params, timeout=30)
             r.raise_for_status()
             data = r.json()
             docs = (data.get("response") or {}).get("docs", []) or []
             if not docs:
                 continue
 
-            out: list[Candidate] = []
-            for doc in docs:
-                cand = self._hydrate_candidate(doc, filters)
-                if cand is not None:
-                    out.append(cand)
+            out = hydrate_all(docs, lambda doc: self._hydrate_candidate(doc, filters))
             if out:
                 return out
 
@@ -180,7 +175,6 @@ class ArchiveOrgSource:
         Same pattern as the Pexels adapter — no caching, corpus builder
         decides.
         """
-        import requests  # lazy
 
         if not candidate.download_url:
             raise ValueError(
@@ -190,14 +184,7 @@ class ArchiveOrgSource:
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with requests.get(
-            candidate.download_url, stream=True, timeout=300
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        download_to_path(candidate.download_url, out_path, timeout=300)
         return out_path
 
     # ------------------------------------------------------------------
@@ -309,23 +296,17 @@ class ArchiveOrgSource:
 
         Fetches the item's file list and picks the best playable
         rendition. Returns None if the item has no usable files or if
-        the item's duration falls outside the filter range.
+        the item's duration falls outside the filter range. A failed
+        metadata fetch raises; `hydrate_all` skips one bad item but
+        raises if every item failed.
         """
-        import requests  # lazy
-
         identifier = doc.get("identifier")
         if not identifier:
             return None
 
-        try:
-            r = requests.get(f"{_METADATA_URL}/{identifier}", timeout=30)
-            r.raise_for_status()
-            meta = r.json()
-        except Exception:
-            # Swallow per-item fetch failures — one bad item shouldn't
-            # poison the whole search. Search-level failures above still
-            # propagate so corpus_builder can report a broken source.
-            return None
+        r = get_with_retry(f"{_METADATA_URL}/{identifier}", timeout=30)
+        r.raise_for_status()
+        meta = r.json()
 
         files = meta.get("files") or []
         picked = _pick_video_file(files)

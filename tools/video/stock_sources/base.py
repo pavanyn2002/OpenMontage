@@ -130,16 +130,24 @@ class StockSource(Protocol):
 
     search:
         Returns a flat list of `Candidate` objects in whatever order
-        the source's own relevance ranking gave them. An empty list is
-        legal (and common for niche queries). Network errors should be
-        raised — the corpus builder catches and logs per-source so one
-        flaky API doesn't poison the whole run.
+        the source's own relevance ranking gave them. An empty list
+        means exactly one thing: the source answered and nothing
+        matched. Any failure to get an answer (connection error,
+        timeout, 401/403, 429, 5xx, unparseable body) MUST raise —
+        never `return []` from an `except`. Callers classify the
+        exception with `lib.http_retry.classify_failure` and report it
+        per source (`source_errors`), so a dead source is never
+        mistaken for "no footage exists". Send GETs through
+        `lib.http_retry.get_with_retry` so transient failures are
+        retried before they are reported.
 
     download:
         Saves the candidate's file to `out_path` (creating parent
-        directories if needed) and returns the final path. This is a
-        blocking call; any caching is the corpus builder's
-        responsibility, not the adapter's.
+        directories if needed) and returns the final path, raising on
+        failure. Use `lib.http_retry.download_to_path`, which retries
+        transient failures and writes atomically (temp file + rename,
+        non-empty check). This is a blocking call; any caching is the
+        corpus builder's responsibility, not the adapter's.
     """
 
     name: str
@@ -149,3 +157,132 @@ class StockSource(Protocol):
     def search(self, query: str, filters: SearchFilters) -> list[Candidate]: ...
 
     def download(self, candidate: Candidate, out_path: Path) -> Path: ...
+
+
+def hydrate_all(items: list[Any], hydrate: Any) -> list[Candidate]:
+    """Run a per-item ``hydrate(item) -> Candidate | None`` over search hits.
+
+    One item whose metadata fetch fails is skipped. If every item failed,
+    the source never answered the question, so the last error is raised
+    instead of returning ``[]`` ("nothing matched").
+    """
+    out: list[Candidate] = []
+    last_error: Optional[BaseException] = None
+    failures = 0
+    for item in items:
+        try:
+            cand = hydrate(item)
+        except Exception as exc:  # noqa: BLE001 - counted, re-raised below
+            failures += 1
+            last_error = exc
+            continue
+        if cand is not None:
+            out.append(cand)
+    if items and failures == len(items) and last_error is not None:
+        raise last_error
+    return out
+
+
+@dataclass
+class SearchFailureTracker:
+    """Per-run record of which source searches failed, for tool results.
+
+    Fan-out tools (`direct_clip_search`, `corpus_builder`) call
+    `start_query` before searching a query's sources, then
+    `record_success` / `record_failure` per source search, then
+    `end_query`. The result payload carries:
+
+    - ``source_errors``: ``{source: "<kind>: <ExcType>: <message>"}``, first
+      failure per source; kind is one of transport, auth, rate_limit,
+      server, client, error (see `lib.http_retry.classify_failure`).
+    - ``search_failed_queries``: queries (with ``slot_id``) for which at
+      least one source failed and none answered, i.e. "no footage" there
+      is unknown, not established.
+    - ``all_sources_failed``: at least one search ran and none answered.
+    - ``skipped_sources``: sources the per-run circuit breaker stopped
+      asking (see `is_tripped`); their skipped queries still count as
+      failed for that source.
+    """
+
+    source_errors: dict[str, str] = field(default_factory=dict)
+    search_failed_queries: list[dict[str, Any]] = field(default_factory=list)
+    attempts: int = 0
+    successes: int = 0
+    _query: Optional[dict[str, Any]] = None
+    _consecutive: dict[str, int] = field(default_factory=dict)
+    _tripped: dict[str, bool] = field(default_factory=dict)
+
+    def start_query(self, query: str, slot_id: str = "") -> None:
+        self._query = {"query": query, "slot_id": slot_id, "sources": [], "ok": False}
+
+    def record_success(self, source: str) -> None:
+        self.attempts += 1
+        self.successes += 1
+        self._consecutive[source] = 0
+        if self._query is not None:
+            self._query["ok"] = True
+
+    def record_failure(self, source: str, exc: BaseException) -> str:
+        from lib.http_retry import classify_failure, describe_failure
+
+        message = describe_failure(exc)
+        self.attempts += 1
+        self.source_errors.setdefault(source, message)
+        self._mark_query_failed(source)
+        kind = classify_failure(exc)
+        if kind in _BREAKER_THRESHOLDS:
+            self._consecutive[source] = self._consecutive.get(source, 0) + 1
+            if self._consecutive[source] >= _BREAKER_THRESHOLDS[kind]:
+                self._tripped[source] = True
+        return message
+
+    def is_tripped(self, source: str) -> bool:
+        """True once a source has failed in a way retrying will not fix.
+
+        A dead host costs ``max_attempts x timeout`` per query; a rejected
+        key fails every query identically. Callers skip tripped sources
+        for the rest of the run and call `record_skip` instead.
+        """
+        return self._tripped.get(source, False)
+
+    def record_skip(self, source: str) -> None:
+        self._mark_query_failed(source)
+
+    def _mark_query_failed(self, source: str) -> None:
+        if self._query is not None:
+            self._query["sources"].append(source)
+
+    def end_query(self) -> None:
+        q = self._query
+        self._query = None
+        if q is not None and q["sources"] and not q["ok"]:
+            self.search_failed_queries.append(
+                {"query": q["query"], "slot_id": q["slot_id"], "sources": q["sources"]}
+            )
+
+    @property
+    def all_sources_failed(self) -> bool:
+        return self.attempts > 0 and self.successes == 0
+
+    def summary_error(self) -> str:
+        details = "; ".join(f"{src}: {msg}" for src, msg in self.source_errors.items())
+        return (
+            f"All {len(self.source_errors)} stock sources failed to search "
+            f"({self.attempts} attempt(s), none answered). This is a source "
+            f"failure, not an empty result; retry later or use other sources. "
+            f"{details}"
+        )[:800]
+
+    def as_data(self) -> dict[str, Any]:
+        return {
+            "source_errors": dict(self.source_errors),
+            "search_failed_queries": [dict(q) for q in self.search_failed_queries],
+            "all_sources_failed": self.all_sources_failed,
+            "skipped_sources": sorted(self._tripped),
+        }
+
+
+# Consecutive failures of a kind (after the adapter's own retries) that make
+# a run stop asking a source. Auth failures are deterministic; transport and
+# server failures get one more chance in case the first was a blip.
+_BREAKER_THRESHOLDS = {"auth": 1, "transport": 2, "server": 2, "rate_limit": 2}

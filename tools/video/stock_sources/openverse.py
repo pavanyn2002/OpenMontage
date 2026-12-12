@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from lib.http_retry import RetryConfig, download_to_path, get_with_retry
 from .base import Candidate, SearchFilters
 
 
@@ -49,6 +50,8 @@ _DOWNLOAD_HEADERS = {
 # this per call just wastes a request budget the corpus builder needs for
 # several queries.
 _MAX_PAGE_SIZE = 80
+# Image CDNs behind Openverse answer 403 when throttling, so treat it as transient.
+_DOWNLOAD_RETRY = RetryConfig(base_delay=0.6, extra_retry_statuses=frozenset({403}))
 
 # Default to licenses that permit commercial use *and* derivative works —
 # the two flags every edited video needs.
@@ -86,8 +89,6 @@ class OpenverseSource:
         return True
 
     def search(self, query: str, filters: SearchFilters) -> list[Candidate]:
-        import requests  # lazy
-
         kind = (filters.kind or "video").lower()
         if kind == "video":
             # Openverse has no video index. Returning [] keeps the fan-out
@@ -109,7 +110,7 @@ class OpenverseSource:
             # `_result_to_candidate`.
             params["size"] = "large"
 
-        r = requests.get(
+        r = get_with_retry(
             _SEARCH_URL,
             params=params,
             headers=self._headers(),
@@ -126,8 +127,6 @@ class OpenverseSource:
         return out
 
     def download(self, candidate: Candidate, out_path: Path) -> Path:
-        import requests  # lazy
-
         if not candidate.download_url:
             raise ValueError(f"Candidate {candidate.clip_id} has no download_url")
 
@@ -136,30 +135,16 @@ class OpenverseSource:
 
         # Openverse proxies many hosts (Flickr's CDN especially), and some
         # of them answer 403/429 when several files are pulled back to back.
-        # A short backoff turns those transient throttles into successes
-        # instead of dropping otherwise usable candidates.
-        last_error: Exception | None = None
-        for attempt in range(3):
-            try:
-                with requests.get(
-                    candidate.download_url,
-                    stream=True,
-                    timeout=180,
-                    headers=_DOWNLOAD_HEADERS,
-                ) as r:
-                    if r.status_code in (403, 429) and attempt < 2:
-                        raise requests.HTTPError(f"{r.status_code} throttled")
-                    r.raise_for_status()
-                    with open(out_path, "wb") as f:
-                        for chunk in r.iter_content(chunk_size=1 << 16):
-                            if chunk:
-                                f.write(chunk)
-                return out_path
-            except Exception as e:  # noqa: BLE001 — re-raised below if final
-                last_error = e
-                if attempt < 2:
-                    time.sleep(0.6 * (2**attempt))
-        raise last_error if last_error else RuntimeError("download failed")
+        # Retrying 403 here (on top of the default 429/5xx/transport set)
+        # turns those transient throttles into successes instead of
+        # dropping otherwise usable candidates.
+        return download_to_path(
+            candidate.download_url,
+            out_path,
+            timeout=180,
+            headers=_DOWNLOAD_HEADERS,
+            config=_DOWNLOAD_RETRY,
+        )
 
     def _headers(self) -> dict[str, str]:
         headers = {"User-Agent": _USER_AGENT, "Accept": "application/json"}

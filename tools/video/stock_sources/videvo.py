@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from lib.http_retry import download_to_path, get_with_retry
 from .base import Candidate, SearchFilters
 
 _log = logging.getLogger(__name__)
@@ -48,8 +49,6 @@ class VidevoSource:
         return bool(os.environ.get("VIDEVO_API_KEY"))
 
     def search(self, query: str, filters: SearchFilters) -> list[Candidate]:
-        import requests
-
         kind = (filters.kind or "video").lower()
         if kind == "image":
             return []
@@ -74,7 +73,7 @@ class VidevoSource:
             params["orientation"] = filters.orientation
 
         try:
-            r = requests.get(
+            r = get_with_retry(
                 _API_URL,
                 headers=headers,
                 params=params,
@@ -152,17 +151,8 @@ class VidevoSource:
         return out
 
     def download(self, candidate: Candidate, out_path: Path) -> Path:
-        import requests
-
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with requests.get(
-            candidate.download_url, stream=True, timeout=120
-        ) as r:
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1 << 16):
-                    if chunk:
-                        f.write(chunk)
+        download_to_path(candidate.download_url, out_path, timeout=120)
         return out_path

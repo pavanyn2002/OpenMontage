@@ -778,3 +778,178 @@ def test_mixkit_json_ld_keeps_declared_portrait_dimensions(monkeypatch, fields):
     (clip,) = _mixkit_json_ld_search(monkeypatch, fields)
 
     assert (clip.width, clip.height) == (1080, 1920)
+
+
+# ---------------------------------------------------------------------
+# Transient failures are retried before they are reported
+#
+# Every adapter routes its GETs through `lib.http_retry`, so a single 503
+# or 429 no longer turns a slot into "no footage" (and the pipeline into
+# paid generation). Downloads go through `download_to_path`: retried,
+# streamed to a temp file, renamed into place only when non-empty.
+# ---------------------------------------------------------------------
+
+
+class _ServiceUnavailable:
+    status_code = 503
+    headers = {}
+
+    def raise_for_status(self):
+        raise TransportError("simulated HTTP 503")
+
+
+class _Unauthorized(_ServiceUnavailable):
+    status_code = 401
+
+    def raise_for_status(self):
+        raise TransportError("simulated HTTP 401")
+
+
+class _BytesResponse(_EmptyOkResponse):
+    headers = {}
+
+    def iter_content(self, chunk_size):
+        yield b"0" * 2048
+
+
+class _Script:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.urls = []
+
+    def __call__(self, url, *_args, **_kwargs):
+        self.urls.append(url)
+        return self.responses[min(len(self.urls) - 1, len(self.responses) - 1)]
+
+
+@pytest.fixture
+def no_backoff(monkeypatch):
+    from lib import http_retry
+
+    waits = []
+    monkeypatch.setattr(http_retry, "_sleep", waits.append)
+    return waits
+
+
+@pytest.mark.parametrize("source_name", _adapter_names(), ids=_adapter_names())
+def test_search_retries_a_transient_503(source_name, monkeypatch, no_backoff):
+    script = _Script(_ServiceUnavailable(), _EmptyOkResponse())
+    _install_fake_transport(monkeypatch, script)
+
+    result = get_source(source_name).search(
+        "ocean waves", SearchFilters(kind="any", per_page=5)
+    )
+
+    assert result == []
+    assert len(script.urls) >= 2
+    assert script.urls[0] == script.urls[1]  # the same request, retried
+    assert len(no_backoff) == 1
+
+
+@pytest.mark.parametrize("source_name", _adapter_names(), ids=_adapter_names())
+def test_search_does_not_retry_an_auth_failure(source_name, monkeypatch, no_backoff):
+    script = _Script(_Unauthorized(), _EmptyOkResponse())
+    _install_fake_transport(monkeypatch, script)
+
+    with pytest.raises(TransportError, match="401"):
+        get_source(source_name).search(
+            "ocean waves", SearchFilters(kind="any", per_page=5)
+        )
+
+    assert len(script.urls) == 1
+    assert no_backoff == []
+
+
+_DIRECT_DOWNLOAD_SOURCES = [
+    "archive_org", "coverr", "loc", "nara", "nasa", "openverse", "pexels",
+    "pixabay_video", "pond5_pd", "unsplash", "videvo", "wikimedia",
+]
+
+
+@pytest.mark.parametrize("source_name", _DIRECT_DOWNLOAD_SOURCES)
+def test_download_retries_and_writes_atomically(source_name, monkeypatch, tmp_path, no_backoff):
+    script = _Script(_ServiceUnavailable(), _BytesResponse())
+    _install_fake_transport(monkeypatch, script)
+    candidate = Candidate(
+        source=source_name,
+        source_id="1",
+        source_url="https://example.test/1",
+        download_url="https://example.test/1.mp4",
+        kind="video",
+    )
+    out = tmp_path / "clips" / "clip.mp4"
+
+    assert get_source(source_name).download(candidate, out) == out
+
+    assert out.stat().st_size == 2048
+    assert script.urls == [candidate.download_url] * 2
+    assert list(out.parent.iterdir()) == [out]
+
+
+@pytest.mark.parametrize("source_name", ["dareful", "esa", "jaxa", "mixkit", "noaa"])
+def test_scraped_source_stream_download_retries(source_name, monkeypatch, tmp_path, no_backoff):
+    script = _Script(_ServiceUnavailable(), _BytesResponse())
+    _install_fake_transport(monkeypatch, script)
+    out = tmp_path / "clip.mp4"
+
+    get_source(source_name)._stream_download("https://example.test/1.mp4", out)
+
+    assert out.stat().st_size == 2048
+    assert len(script.urls) == 2
+
+
+class _ArchiveSearchResponse(_EmptyOkResponse):
+    def json(self):
+        return {"response": {"docs": [{"identifier": "a"}, {"identifier": "b"}]}}
+
+
+def test_archive_org_raises_when_every_item_hydration_fails(monkeypatch, no_backoff):
+    """Docs found but every per-item metadata fetch failed: the source did
+    not answer the question, so `[]` would be a lie."""
+
+    def fake_get(url, *_a, **_k):
+        if "advancedsearch" in url:
+            return _ArchiveSearchResponse()
+        return _StatusErrorResponse()
+
+    _install_fake_transport(monkeypatch, fake_get)
+
+    with pytest.raises(TransportError):
+        get_source("archive_org").search("printing press", SearchFilters(kind="video"))
+
+
+def test_archive_org_tolerates_a_single_failed_hydration(monkeypatch, no_backoff):
+    class _Meta(_EmptyOkResponse):
+        def json(self):
+            return {"files": []}  # answered: no playable file
+
+    def fake_get(url, *_a, **_k):
+        if "advancedsearch" in url:
+            return _ArchiveSearchResponse()
+        if url.endswith("/a"):
+            return _StatusErrorResponse()
+        return _Meta()
+
+    _install_fake_transport(monkeypatch, fake_get)
+
+    assert get_source("archive_org").search("press", SearchFilters(kind="video")) == []
+
+
+class _NasaSearchResponse(_EmptyOkResponse):
+    def json(self):
+        return {"collection": {"items": [{
+            "href": "https://images-assets.nasa.gov/video/x/collection.json",
+            "data": [{"nasa_id": "x", "media_type": "video"}],
+        }]}}
+
+
+def test_nasa_raises_when_every_manifest_fetch_fails(monkeypatch, no_backoff):
+    def fake_get(url, *_a, **_k):
+        if "collection.json" in url:
+            return _StatusErrorResponse()
+        return _NasaSearchResponse()
+
+    _install_fake_transport(monkeypatch, fake_get)
+
+    with pytest.raises(TransportError):
+        get_source("nasa").search("apollo", SearchFilters(kind="video"))

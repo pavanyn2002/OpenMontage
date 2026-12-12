@@ -35,6 +35,14 @@ Caps
 - Per-source search errors and per-candidate processing errors are
   caught and collected into `errors` in the return payload. One flaky
   URL or one broken codec must not poison the whole run.
+- Search failures are never reported as "no results": the payload
+  carries `source_errors` (`{source: "<kind>: ..."}`, kind in transport/
+  auth/rate_limit/server/client/error), `search_failed_queries` (queries
+  where a source failed and none answered), `all_sources_failed` and
+  `skipped_sources` (dropped for the rest of the run after a rejected key
+  or repeated transport/server failures). When every search failed the
+  result is `success=False`. Adapters retry transient failures first
+  (`lib/http_retry.py`).
 
 Idempotence
 -----------
@@ -248,6 +256,7 @@ class CorpusBuilder(BaseTool):
                 get_source,
                 source_summary,
             )
+            from tools.video.stock_sources.base import SearchFailureTracker
 
             corpus_dir = Path(inputs["corpus_dir"])
             queries: list[dict] = list(inputs["queries"])
@@ -316,6 +325,7 @@ class CorpusBuilder(BaseTool):
             skipped = 0
             failed = 0
             candidates_seen = 0
+            failures = SearchFailureTracker()
 
             def filters_for(q_spec: dict) -> SearchFilters:
                 return SearchFilters(
@@ -332,10 +342,14 @@ class CorpusBuilder(BaseTool):
                     break
                 query = q_spec["query"]
                 f = filters_for(q_spec)
+                failures.start_query(query, q_spec.get("slot_id", ""))
 
                 for src in sources:
                     if len(added_ids) >= max_new:
                         break
+                    if failures.is_tripped(src.name):
+                        failures.record_skip(src.name)
+                        continue
                     try:
                         cands = src.search(query, f)
                     except Exception as e:
@@ -343,9 +357,10 @@ class CorpusBuilder(BaseTool):
                             "phase": "search",
                             "source": src.name,
                             "query": query,
-                            "error": f"{type(e).__name__}: {e}",
+                            "error": failures.record_failure(src.name, e),
                         })
                         continue
+                    failures.record_success(src.name)
 
                     candidates_seen += len(cands)
                     for cand in cands:
@@ -390,6 +405,8 @@ class CorpusBuilder(BaseTool):
                             continue
                         added_ids.append(rec.clip_id)
                         per_source_counts[src.name] = per_source_counts.get(src.name, 0) + 1
+
+                failures.end_query()
 
             # Single save at the end. Corpus.save() writes JSONL first
             # (source of truth) then both .npy files, so a crash mid-save
@@ -438,6 +455,29 @@ class CorpusBuilder(BaseTool):
                         "clips_failed": failed,
                         "total_corpus_size": len(corp),
                         "errors": errors[:25],
+                        **failures.as_data(),
+                    },
+                    duration_seconds=round(elapsed, 2),
+                )
+
+            # Every source search raised: an empty corpus here says nothing
+            # about whether footage exists, so fail closed with diagnostics.
+            if failures.all_sources_failed:
+                return ToolResult(
+                    success=False,
+                    error=failures.summary_error(),
+                    data={
+                        "corpus_dir": str(corpus_dir),
+                        "queries_run": len(queries),
+                        "candidates_seen": candidates_seen,
+                        "clips_added": 0,
+                        "clips_skipped_existing": skipped,
+                        "clips_failed": failed,
+                        "per_source_counts": per_source_counts,
+                        "total_corpus_size": len(corp),
+                        "resolved_sources": [s.name for s in sources],
+                        "errors": errors[:25],
+                        **failures.as_data(),
                     },
                     duration_seconds=round(elapsed, 2),
                 )
@@ -465,6 +505,7 @@ class CorpusBuilder(BaseTool):
                     "cache_bytes_saved": run_cache_stats["bytes_saved"],
                     "cache_stats": cache_snapshot,
                     "errors": errors[:25],  # cap log noise
+                    **failures.as_data(),
                 },
                 cost_usd=0.0,
                 duration_seconds=round(elapsed, 2),
