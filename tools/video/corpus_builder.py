@@ -32,6 +32,10 @@ Caps
 - `max_new_clips` halts the whole run once that many new rows have
   been added. The remaining candidates in the current loop iteration
   are discarded.
+- `max_attempts` (default ``max(3 * max_new_clips, 10)``) bounds how
+  many candidates are processed, so a failure that hits every candidate
+  cannot download the whole search result set. A CLIP embedding error
+  is systemic (model/dependency) and stops the run at once.
 - Per-source search errors and per-candidate processing errors are
   caught and collected into `errors` in the return payload. One flaky
   URL or one broken codec must not poison the whole run.
@@ -184,6 +188,16 @@ class CorpusBuilder(BaseTool):
                 "minimum": 1,
                 "description": "Halt after this many NEW rows have been added.",
             },
+            "max_attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "description": (
+                    "Stop after processing this many candidates (downloads or "
+                    "cache links), even if fewer than max_new_clips were added. "
+                    "Defaults to max(3 * max_new_clips, 10). A CLIP embedding "
+                    "failure stops the run immediately."
+                ),
+            },
             "skip_existing": {"type": "boolean", "default": True},
             "thumbs_per_video": {
                 "type": "integer",
@@ -263,6 +277,7 @@ class CorpusBuilder(BaseTool):
             source_names: Optional[list[str]] = inputs.get("sources")
             filters_in: dict = inputs.get("filters") or {}
             max_new = int(inputs.get("max_new_clips", 100))
+            max_attempts = int(inputs.get("max_attempts") or _attempt_budget(max_new))
             skip_existing = bool(inputs.get("skip_existing", True))
             thumbs_per_video = int(inputs.get("thumbs_per_video", 5))
 
@@ -337,15 +352,21 @@ class CorpusBuilder(BaseTool):
                     min_width=filters_in.get("min_width"),
                 )
 
+            attempts = 0
+            stopped_reason: Optional[str] = None
+
+            def should_stop() -> bool:
+                return len(added_ids) >= max_new or stopped_reason is not None
+
             for q_spec in queries:
-                if len(added_ids) >= max_new:
+                if should_stop():
                     break
                 query = q_spec["query"]
                 f = filters_for(q_spec)
                 failures.start_query(query, q_spec.get("slot_id", ""))
 
                 for src in sources:
-                    if len(added_ids) >= max_new:
+                    if should_stop():
                         break
                     if failures.is_tripped(src.name):
                         failures.record_skip(src.name)
@@ -364,7 +385,7 @@ class CorpusBuilder(BaseTool):
 
                     candidates_seen += len(cands)
                     for cand in cands:
-                        if len(added_ids) >= max_new:
+                        if should_stop():
                             break
 
                         clip_id = getattr(cand, "clip_id", "")
@@ -381,6 +402,13 @@ class CorpusBuilder(BaseTool):
                             skipped += 1
                             continue
 
+                        if attempts >= max_attempts:
+                            stopped_reason = (
+                                f"attempt budget of {max_attempts} candidate(s) "
+                                f"spent with {len(added_ids)} of {max_new} clip(s) added"
+                            )
+                            break
+                        attempts += 1
                         try:
                             rec = self._process_candidate(
                                 cand=cand,
@@ -391,6 +419,17 @@ class CorpusBuilder(BaseTool):
                                 cache=cache,
                                 run_cache_stats=run_cache_stats,
                             )
+                        except ClipEmbeddingError as e:
+                            # Every later candidate would fail the same way
+                            # after its download: stop now.
+                            failed += 1
+                            errors.append({
+                                "phase": "embed",
+                                "clip_id": cand.clip_id,
+                                "error": str(e),
+                            })
+                            stopped_reason = f"CLIP embedding failed: {e}"
+                            break
                         except Exception as e:
                             failed += 1
                             errors.append({
@@ -431,7 +470,7 @@ class CorpusBuilder(BaseTool):
                 first_errors = "; ".join(
                     item["error"]
                     for item in errors
-                    if item.get("phase") == "process"
+                    if item.get("phase") in {"process", "embed"}
                 )[:400]
                 index_state = (
                     "corpus index is empty"
@@ -453,6 +492,8 @@ class CorpusBuilder(BaseTool):
                         "clips_added": 0,
                         "clips_skipped_existing": skipped,
                         "clips_failed": failed,
+                        "candidates_attempted": attempts,
+                        "stopped_reason": stopped_reason,
                         "total_corpus_size": len(corp),
                         "errors": errors[:25],
                         **failures.as_data(),
@@ -491,6 +532,8 @@ class CorpusBuilder(BaseTool):
                     "clips_added": len(added_ids),
                     "clips_skipped_existing": skipped,
                     "clips_failed": failed,
+                    "candidates_attempted": attempts,
+                    "stopped_reason": stopped_reason,
                     "per_source_counts": per_source_counts,
                     "added_ids": added_ids,
                     "total_corpus_size": len(corp),
@@ -551,7 +594,6 @@ class CorpusBuilder(BaseTool):
 
         import cv2
 
-        from lib.clip_embedder import embed_images, embed_texts, pool_frames
         from lib.corpus import ClipRecord
 
         # Pick file extension from the URL path (sources give us
@@ -649,15 +691,11 @@ class CorpusBuilder(BaseTool):
 
         # CLIP embeddings. embed_images loads the model lazily on
         # first call; subsequent candidates reuse the cached model.
-        clip_frames = embed_images(thumb_paths)
-        clip_vec = pool_frames(clip_frames)
-
         # Tag channel: prefer source-supplied tags/description,
         # fall back to the query so the row still carries SOME text
         # signal. pool_frames returns zeros if empty so this never
         # breaks the fused ranking math.
-        tag_text = cand.source_tags or query
-        tag_vec = embed_texts([tag_text])[0]
+        clip_vec, tag_vec = _embed_clip(thumb_paths, cand.source_tags or query)
 
         rec = ClipRecord(
             clip_id=cand.clip_id,
@@ -684,6 +722,33 @@ class CorpusBuilder(BaseTool):
 # ----------------------------------------------------------------------
 # Module-level helpers (kept outside the class so tests can hit them)
 # ----------------------------------------------------------------------
+
+# Candidates processed (downloaded or cache-linked) per requested new clip
+# before the run gives up. `max_new_clips` counts added rows, so without a
+# budget a systemic per-candidate failure downloads every search result.
+_ATTEMPTS_PER_NEW_CLIP = 3
+_MIN_ATTEMPT_BUDGET = 10
+
+
+class ClipEmbeddingError(RuntimeError):
+    """CLIP embedding failed. Systemic (model/deps), so the run must stop."""
+
+
+def _attempt_budget(max_new: int) -> int:
+    return max(max_new * _ATTEMPTS_PER_NEW_CLIP, _MIN_ATTEMPT_BUDGET)
+
+
+def _embed_clip(thumb_paths: list[Path], tag_text: str):
+    """Return ``(clip_vec, tag_vec)``; wrap any embedder fault in ClipEmbeddingError."""
+    from lib import clip_embedder
+
+    try:
+        clip_vec = clip_embedder.pool_frames(clip_embedder.embed_images(thumb_paths))
+        tag_vec = clip_embedder.embed_texts([tag_text])[0]
+    except Exception as e:
+        raise ClipEmbeddingError(f"{type(e).__name__}: {e}") from e
+    return clip_vec, tag_vec
+
 
 
 def _is_safe_clip_id(clip_id: str) -> bool:
