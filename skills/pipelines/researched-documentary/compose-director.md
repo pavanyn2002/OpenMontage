@@ -43,7 +43,7 @@ audio_mixer.execute({
         {"path": "<music_bed>", "role": "music", "volume": 0.6},
     ],
     "ducking": {"enabled": True, "music_volume_during_speech": 0.15},
-    "normalize": True,
+    "loudness_preset": "youtube",   # two-pass loudnorm to -14 LUFS, -1 dBTP
     "target_duration": <timeline length>,
     "output_path": "projects/<id>/renders/final_mix.wav",
 })

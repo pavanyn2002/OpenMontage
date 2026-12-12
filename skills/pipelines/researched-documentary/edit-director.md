@@ -36,6 +36,16 @@ plus the tail (within 0.5 seconds).
   the slot across two clips. Do not freeze frames.
 - **Still image**: `source` = asset id, with `animation: "ken_burns"`.
 - **Text card**: `type: "text_card"`, `text` = the line, `source: ""`.
+- **Stat card**: for a key number the narration states, use `type: "stat_card"`,
+  `value` ("73%"), `label` (a few words), and `source_name` (the publisher from the
+  fact-check report, shown as "Source: …"). `source` may be a footage asset to show
+  dimmed behind the card, or `""`. Only use numbers whose claim is `supported` or
+  `corrected` in the fact-check report, with the corrected value. Use about one stat
+  card per chapter at most.
+- **Mixed footage colour**: if clips in a chapter visibly differ in exposure or tint,
+  run `color_grade` with `operation: "match"` against the chapter's first clip
+  (`reference_path`). Its default strength is gentle; point the cut's asset at the
+  new file.
 - Every cut has a `reason` (what narration it covers).
 
 ### 3. Chapters
