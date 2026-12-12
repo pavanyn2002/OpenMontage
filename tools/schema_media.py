@@ -25,10 +25,18 @@ from tools.base_tool import (
 from tools.provider_jobs import request_json, download, poll, save_job
 
 
+# Windows resolves MIME types from the registry, which often lacks .webp/.avif;
+# without these, such files were sent labelled as image/png (issue #1021).
+_IMAGE_MIME_FALLBACKS = {".webp": "image/webp", ".avif": "image/avif"}
+
+
 def local_image(path):
+    mime = mimetypes.guess_type(path)[0] or _IMAGE_MIME_FALLBACKS.get(
+        Path(path).suffix.lower(), "image/png"
+    )
     return (
         "data:"
-        + (mimetypes.guess_type(path)[0] or "image/png")
+        + mime
         + ";base64,"
         + base64.b64encode(Path(path).read_bytes()).decode()
     )
