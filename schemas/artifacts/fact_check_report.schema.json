@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "openmontage/artifacts/fact_check_report",
+  "title": "Fact Check Report",
+  "description": "Claim-by-claim verification of a narration script against its sources, written before any narration or footage money is spent.",
+  "type": "object",
+  "required": ["version", "script_title", "checked_at", "claims", "summary"],
+  "properties": {
+    "version": { "type": "string", "const": "1.0" },
+    "script_title": { "type": "string" },
+    "checked_at": { "type": "string", "format": "date-time" },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "section_id", "text", "verdict", "sources"],
+        "properties": {
+          "id": { "type": "string" },
+          "section_id": { "type": "string", "description": "script.sections[].id the claim appears in" },
+          "text": { "type": "string", "description": "The claim exactly as narrated" },
+          "kind": {
+            "type": "string",
+            "enum": ["number", "date", "name", "quote", "causal", "superlative", "general"]
+          },
+          "verdict": {
+            "type": "string",
+            "enum": ["supported", "corrected", "softened", "removed", "unverifiable"],
+            "description": "supported = sources agree as written; corrected/softened/removed = the script was changed; unverifiable = kept only with explicit hedging"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["url", "supports"],
+              "properties": {
+                "url": { "type": "string", "format": "uri" },
+                "title": { "type": "string" },
+                "credibility": { "type": "string", "enum": ["primary_source", "secondary_source", "anecdotal"] },
+                "supports": { "type": "boolean" },
+                "excerpt": { "type": "string", "description": "Short passage from the source that decides the verdict" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "revised_text": { "type": "string", "description": "Replacement wording when the verdict changed the script" },
+          "note": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total_claims", "supported", "changed", "unverifiable", "passed"],
+      "properties": {
+        "total_claims": { "type": "integer", "minimum": 0 },
+        "supported": { "type": "integer", "minimum": 0 },
+        "changed": { "type": "integer", "minimum": 0, "description": "corrected + softened + removed" },
+        "unverifiable": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "boolean", "description": "true when every remaining claim is supported or explicitly hedged" }
+      },
+      "additionalProperties": false
+    },
+    "metadata": { "type": "object" }
+  },
+  "additionalProperties": false
+}

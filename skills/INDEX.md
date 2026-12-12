@@ -294,6 +294,22 @@ Retrieval-first montage of real footage from free stock and open archives (beta)
 | Edit Director | `pipelines/documentary-montage/edit-director.md` | `edit` | Beat arrangement (hero slots hold longest), subject/scale alternation between cuts, music sync |
 | Compose Director | `pipelines/documentary-montage/compose-director.md` | `compose` | Duration and canvas verification, uniform LUT across the timeline |
 
+### Researched Documentary Pipeline (`pipelines/researched-documentary/`)
+
+Topic in, finished narrated documentary out, up to 10 minutes (beta). Only `proposal` waits for a human; every later stage self-reviews and proceeds. The research stage reuses `pipelines/explainer/research-director.md`.
+
+| Skill | File | Stage | Key Capabilities |
+|-------|------|-------|-----------------|
+| **Executive Producer** | `pipelines/researched-documentary/executive-producer.md` | `all` | **Serial orchestration research → … → compose, budget ceiling via env, revision routing after delivery** |
+| Proposal Director | `pipelines/researched-documentary/proposal-director.md` | `proposal` | Angle, duration/chapter/WPM math, stock-first footage strategy with generated-footage cap, voice, music, render runtime, cost |
+| Script Director | `pipelines/researched-documentary/script-director.md` | `script` | Written-for-the-ear narration at the word budget, every claim tagged with its source |
+| Fact-Check Director | `pipelines/researched-documentary/fact-check-director.md` | `fact_check` | Claim-by-claim verification against source text, verdicts, script corrections, `fact_check_report` |
+| Narration Director | `pipelines/researched-documentary/narration-director.md` | `narration` | Per-chapter TTS, word-level timings, transcript check before any picture work |
+| Scene Director | `pipelines/researched-documentary/scene-director.md` | `scene_plan` | Shots cut on narration timings, concrete stock queries, `must_be_authentic` flags, fallback per slot |
+| Asset Director | `pipelines/researched-documentary/asset-director.md` | `assets` | Stock search, thumbnail check against the narration, fallback ladder (re-search → still → text card → capped AI clip), music bed |
+| Edit Director | `pipelines/researched-documentary/edit-director.md` | `edit` | Narration-exact cut list, chapters, music by asset id, AI-footage disclosure |
+| Compose Director | `pipelines/researched-documentary/compose-director.md` | `compose` | One narration+music mix, captions, chapter-by-chapter render and assembly, final review |
+
 ## Meta Skills
 
 Cross-cutting skills that apply to all pipelines:

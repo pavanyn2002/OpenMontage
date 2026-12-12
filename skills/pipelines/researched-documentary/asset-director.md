@@ -1,0 +1,94 @@
+# Asset Director - Researched Documentary Pipeline
+
+## When To Use
+
+The shot list exists. Fill every slot with footage that shows what the narration says,
+real footage first, and pick the music bed. The search mechanics are the same as the
+documentary-montage pipeline — read
+`skills/pipelines/documentary-montage/asset-director.md` sections F1-F4 for
+`direct_clip_search`, thumbnails, and the corpus fallback. This skill adds the
+accuracy checks and the fallback ladder.
+
+## Prerequisites
+
+| Layer | Resource | Purpose |
+|-------|----------|---------|
+| Schema | `schemas/artifacts/asset_manifest.schema.json` | Artifact validation |
+| Prior artifact | `scene_plan` | `metadata.slots[]` with queries, fallback, must_be_authentic |
+| Prior artifact | `asset_manifest` | Narration assets (keep them; append to this manifest) |
+| Prior artifact | `proposal_packet` | Fallback provider, generated-footage cap, music source |
+| Tool | `direct_clip_search` | Stock search + download + thumbnails |
+| Tool | `corpus_builder` + `clip_search` | Deeper search for stubborn slots |
+| Tool | `image_selector` | Free stills (Wikimedia, Unsplash) for the still-image fallback |
+| Tool | `video_selector` | AI-generated fallback clips |
+| Tool | `music_library`, `pixabay_music`, `freesound_music`, `music_gen` | Music bed |
+
+## Process
+
+### 1. Search Every Slot
+
+Run `direct_clip_search` per chapter with all of the chapter's slot queries,
+`clips_per_query: 3`, `extract_thumbnails: true`, and filters matching the delivery
+profile (landscape, `min_width: 1280`, `min_duration` at least the slot length).
+While it runs, find the music bed (step 5).
+
+### 2. Look Before You Pick
+
+For every slot, look at the candidate thumbnails and pick the clip that shows the
+slot description. Reject a clip that **contradicts the narration**, even if it looks
+good:
+
+- wrong place (a different city skyline, a different country's flag or signage),
+- wrong era (modern cars under a 1950s claim),
+- readable text in another language, brand logos, or watermarks,
+- the wrong thing entirely (a cargo plane under a sentence about a ship).
+
+Record a one-line reason for each pick in `generation_summary`. No clip may fill two
+slots.
+
+### 3. Fallback Ladder For Empty Slots
+
+Work down this ladder only for slots with no acceptable candidate:
+
+1. **Reword and re-search** once: more concrete nouns, synonyms, a wider shot.
+2. **Deeper search**: `corpus_builder` + `clip_search` for just those slots.
+3. **Slot `fallback` value** from the scene plan:
+   - `still_image`: a real photograph or map from a free source via `image_selector`,
+     with license recorded; the edit adds slow movement.
+   - `text_card`: no asset needed; the edit renders the key line as a title card.
+   - `generated`: allowed only when `must_be_authentic` is false and the cap has room.
+     Call `video_selector` with `operation: "text_to_video"`, the proposal's
+     `preferred_provider`, `aspect_ratio: "16:9"`, `duration` = slot length rounded up
+     to the provider's clip length, and a prompt built from the slot description plus a
+     style line matching the surrounding stock footage ("documentary B-roll, natural
+     light, handheld, realistic color"). Never prompt for a specific real person,
+     brand, or named event.
+
+If a generated call is refused by the budget guard, take the `still_image` or
+`text_card` path for that slot instead. Do not retry the same paid call.
+
+### 4. Record Provenance
+
+Every asset needs `provider`, `original_url`, `license`, `source_tool`, `scene_id`.
+Generated clips: `subtype: "ai_generated"`, the `prompt`, `model`, and `cost_usd`.
+
+`metadata.footage_stats`:
+
+```json
+{ "stock_seconds": 318.4, "still_seconds": 22.0, "text_card_seconds": 14.0,
+  "generated_seconds": 26.0, "generated_cap_seconds": 36.0 }
+```
+
+### 5. Music Bed
+
+One instrumental track at least as long as the narration (or loopable), matching the
+tone in the proposal. Prefer `music_library/`, then `pixabay_music` / `freesound_music`
+(record the license), then `music_gen`. Add it as a `music` asset.
+
+## Quality Gate
+
+- Every slot has exactly one asset (clip, still, or a recorded text-card decision).
+- Every footage pick has a reason, and none contradicts its narration line.
+- No generated clip fills a `must_be_authentic` slot.
+- Generated seconds are at or under the cap.
+- Provenance is complete on every asset; a music asset exists.

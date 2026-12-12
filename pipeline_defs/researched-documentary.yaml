@@ -1,0 +1,270 @@
+name: researched-documentary
+version: "1.0"
+description: >
+  Topic-in, finished-video-out narrated documentary for any duration up to 10 minutes.
+  Researches the topic, writes a narration script where every factual claim is tied to a
+  source, fact-checks that script before any money is spent, records the narration first,
+  then times the picture to it. Visuals come from real stock and archive footage first;
+  only shots with no acceptable footage fall back to AI-generated clips (Veo or the best
+  available video model), labelled as AI-generated and capped by budget. Long videos are
+  rendered chapter by chapter and stitched, so a failure costs one chapter, not the film.
+category: documentary
+stability: beta
+default_checkpoint_policy: guided
+
+reference_input:
+  supported: false
+
+orchestration:
+  mode: executive-producer
+  skill: pipelines/researched-documentary/executive-producer
+  budget_default_usd: 5.00
+  max_revisions_per_stage: 3
+  max_send_backs: 2
+  max_wall_time_minutes: 120
+
+extensions:
+  custom_scripts: true
+  custom_playbooks: true
+  custom_skills: true
+  custom_tools: false
+
+required_skills:
+  - pipelines/researched-documentary/executive-producer
+  - pipelines/explainer/research-director
+  - pipelines/researched-documentary/proposal-director
+  - pipelines/researched-documentary/script-director
+  - pipelines/researched-documentary/fact-check-director
+  - pipelines/researched-documentary/narration-director
+  - pipelines/researched-documentary/scene-director
+  - pipelines/researched-documentary/asset-director
+  - pipelines/researched-documentary/edit-director
+  - pipelines/researched-documentary/compose-director
+  - meta/reviewer
+  - meta/checkpoint-protocol
+
+compatible_playbooks:
+  recommended:
+    - clean-professional
+  also_works:
+    - minimalist-diagram
+  custom_allowed: true
+
+stages:
+  - name: research
+    skill: pipelines/explainer/research-director
+    produces:
+      - research_brief
+    tools_available:
+      - web_search
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Every data point has a source_url and a credibility rating
+      - At least 2 primary sources; anything older than 2 years is flagged
+      - Enough sourced material to fill the requested duration (about 1 data point per 30s of runtime)
+    success_criteria:
+      - Schema-valid research_brief artifact
+      - At least 5 sources, at least 2 of them primary
+
+  - name: proposal
+    skill: pipelines/researched-documentary/proposal-director
+    required_artifacts_in:
+      - research_brief
+    produces:
+      - proposal_packet
+      - decision_log
+    tools_available:
+      - music_library
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Duration, chapter count, and words-per-minute math agree
+      - render_runtime is presented and locked, with a recorded render_runtime_selection decision
+      - Footage strategy names the stock sources and the AI fallback provider, with a generated-footage cap
+      - Cost estimate covers narration, fallback generation, and music, and fits the budget
+    success_criteria:
+      - Schema-valid proposal_packet artifact
+      - production_plan.render_runtime set
+      - Budget, duration, and generated-footage cap recorded in the decision_log
+
+  - name: script
+    skill: pipelines/researched-documentary/script-director
+    required_artifacts_in:
+      - research_brief
+      - proposal_packet
+    produces:
+      - script
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Narration word count matches the duration at the planned words per minute (within 10%)
+      - Every factual claim is listed in metadata.claims with the source it came from
+      - Chapters have a clear hook, payoff, and transition
+      - No claim goes beyond what its source says
+    success_criteria:
+      - Schema-valid script artifact
+      - metadata.claims[] present, each with a source_url from the research_brief
+      - metadata.chapters[] present
+
+  - name: fact_check
+    skill: pipelines/researched-documentary/fact-check-director
+    required_artifacts_in:
+      - script
+      - research_brief
+    produces:
+      - fact_check_report
+      - script
+    tools_available:
+      - web_search
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Every claim in the script appears in the report
+      - Numbers, dates, names, and quotes were checked against the source text itself
+      - Changed claims are reflected in the revised script
+    success_criteria:
+      - Schema-valid fact_check_report artifact with summary.passed = true
+      - Script revised wherever a verdict is corrected, softened, or removed
+
+  - name: narration
+    skill: pipelines/researched-documentary/narration-director
+    required_artifacts_in:
+      - script
+      - fact_check_report
+      - proposal_packet
+    produces:
+      - asset_manifest
+    required_tools:
+      - tts_selector
+      - transcriber
+    tools_available:
+      - tts_selector
+      - transcriber
+      - audio_mixer
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Narration audio exists for every section and the total length is within 10% of the target
+      - Word-level timings exist for the full narration
+      - No TTS punctuation leaks ("dot", "dash") in the transcript
+    success_criteria:
+      - Narration assets present in asset_manifest with duration_seconds
+      - metadata.narration_timing_path points at a word-timing file
+
+  - name: scene_plan
+    skill: pipelines/researched-documentary/scene-director
+    required_artifacts_in:
+      - script
+      - asset_manifest
+      - proposal_packet
+    produces:
+      - scene_plan
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Shots are timed to narration sentences, not to guesses
+      - Every shot names what the narration says at that moment and what the viewer must see
+      - Every footage shot has 2-3 concrete stock search queries
+      - Shots naming a specific real place, person, event, or date are flagged as must_be_authentic
+    success_criteria:
+      - Schema-valid scene_plan artifact
+      - metadata.slots[] covers the whole narration with no gaps
+
+  - name: assets
+    skill: pipelines/researched-documentary/asset-director
+    required_artifacts_in:
+      - scene_plan
+      - script
+      - asset_manifest
+      - proposal_packet
+    produces:
+      - asset_manifest
+    required_tools:
+      - direct_clip_search
+    optional_tools:
+      - corpus_builder
+      - clip_search
+      - frame_sampler
+      - video_selector
+      - image_selector
+      - music_library
+      - pixabay_music
+      - freesound_music
+      - music_gen
+    tools_available:
+      - direct_clip_search
+      - corpus_builder
+      - clip_search
+      - frame_sampler
+      - video_selector
+      - image_selector
+      - music_library
+      - pixabay_music
+      - freesound_music
+      - music_gen
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Every slot has exactly one picked clip, and its thumbnail was looked at
+      - Picked footage does not contradict the narration (wrong place, era, flag, language, logo)
+      - Generated clips stay under the proposal's cap and never stand in for must_be_authentic shots
+      - Provenance (provider, original_url, license) present on every asset; generated clips marked as such
+    success_criteria:
+      - Schema-valid asset_manifest artifact
+      - One video or still asset per slot plus one music asset (unless opted out)
+      - metadata.footage_stats with stock vs generated seconds
+
+  - name: edit
+    skill: pipelines/researched-documentary/edit-director
+    required_artifacts_in:
+      - scene_plan
+      - asset_manifest
+      - script
+    produces:
+      - edit_decisions
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Cut timeline covers the narration exactly (within 0.5s)
+      - Chapters recorded in metadata.chapters with cut ranges
+      - audio.music declared by asset_id with fades
+      - Generated clips carry an on-screen or end-card AI disclosure
+    success_criteria:
+      - Schema-valid edit_decisions artifact
+      - render_runtime and renderer_family locked from the proposal
+
+  - name: compose
+    skill: pipelines/researched-documentary/compose-director
+    required_artifacts_in:
+      - edit_decisions
+      - asset_manifest
+      - script
+    produces:
+      - render_report
+      - final_review
+    required_tools:
+      - video_compose
+    optional_tools:
+      - video_stitch
+      - audio_mixer
+      - subtitle_gen
+    tools_available:
+      - video_compose
+      - video_stitch
+      - audio_mixer
+      - subtitle_gen
+      - frame_sampler
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Final duration within 1s of the narration length
+      - Narration audible over music everywhere (ducking applied)
+      - Captions present and in sync
+      - final_review passes; any chapter that failed was re-rendered, not skipped
+    success_criteria:
+      - Schema-valid render_report artifact
+      - Output passes ffprobe validation and the final self-review
