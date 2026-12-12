@@ -110,6 +110,10 @@
           "properties": {
             "subtitles_expected": { "type": "boolean" },
             "subtitles_present": { "type": "boolean" },
+            "captions_rendered": {
+              "type": "boolean",
+              "description": "Word captions were drawn by the Remotion composition (burned in, so not a subtitle stream)"
+            },
             "coverage_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
             "timing_drift_detected": { "type": "boolean" },
             "issues": {

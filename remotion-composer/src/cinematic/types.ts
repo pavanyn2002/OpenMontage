@@ -44,10 +44,33 @@ export interface CinematicStatScene extends CinematicBaseScene {
   backgroundTrimAfterSeconds?: number;
 }
 
+export type CinematicImageAnimation =
+  | "ken_burns"
+  | "zoom_in"
+  | "zoom_out"
+  | "pan_left"
+  | "pan_right"
+  | "none";
+
+/** A still (e.g. an archival photo) with a slow Ken Burns move. */
+export interface CinematicImageScene extends CinematicBaseScene {
+  kind: "image";
+  src: string;
+  /** Default "ken_burns": gentle zoom, direction varies by scene index. */
+  animation?: CinematicImageAnimation;
+  /** Zoom anchor, 0..1 across the frame (default centre). */
+  focus?: { x: number; y: number };
+  tone?: CinematicTone;
+  filter?: string;
+  fadeInFrames?: number;
+  fadeOutFrames?: number;
+}
+
 export type CinematicScene =
   | CinematicVideoScene
   | CinematicTitleScene
-  | CinematicStatScene;
+  | CinematicStatScene
+  | CinematicImageScene;
 
 export interface CinematicSoundtrack {
   src: string;
