@@ -170,8 +170,23 @@ def _fetch_http(url: str, timeout: float) -> Fetched:
         resp.close()
 
 
+def _local_file_roots() -> tuple[Path, ...]:
+    """Directories file:// sources may come from.
+
+    Source URLs originate in web research, so an unrestricted file:// reader
+    would let a hostile page steer the agent into quoting local secrets
+    (.env, keys) into the fact-check report. Only project material and the
+    test fixtures are readable.
+    """
+    from lib.paths import PROJECTS_DIR, REPO_ROOT
+
+    return (PROJECTS_DIR.resolve(), (REPO_ROOT / "tests" / "fixtures").resolve())
+
+
 def _fetch_file(url: str) -> Fetched:
-    path = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
+    path = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path)).resolve()
+    if not any(path.is_relative_to(root) for root in _local_file_roots()):
+        raise FetchError("local_file_not_allowed: file:// sources must be inside projects/")
     if not path.is_file():
         raise FetchError("file_not_found")
     if path.stat().st_size > MAX_BYTES:
@@ -532,7 +547,7 @@ class ClaimVerifier(BaseTool):
                         "id": {"type": "string"},
                         "text": {"type": "string", "description": "The claim exactly as narrated"},
                         "source_urls": {"type": "array", "items": {"type": "string"},
-                                        "description": "http(s) or file:// URLs to check the claim against"},
+                                        "description": "http(s) URLs to check the claim against; file:// only for files inside projects/"},
                     },
                 },
             },

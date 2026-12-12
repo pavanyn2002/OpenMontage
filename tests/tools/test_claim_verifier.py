@@ -208,6 +208,19 @@ def test_file_url_source(tmp_path: Path) -> None:
     assert claim["evidence_status"] == "strong"
 
 
+def test_file_url_outside_allowed_roots_is_refused(tmp_path: Path) -> None:
+    # A source URL comes from web research; it must not be able to pull
+    # arbitrary local files (e.g. a .env) into the fact-check output.
+    secret = tmp_path / "secret.env"
+    secret.write_text("API_KEY=do-not-leak 705 people survived", encoding="utf-8")
+
+    [source] = _one(tmp_path, "Only 705 people survived.", urls=[secret.as_uri()])["sources"]
+
+    assert source["fetched"] is False
+    assert source["fetch_error"].startswith("local_file_not_allowed")
+    assert "do-not-leak" not in str(source)
+
+
 def test_pdf_without_pypdf_is_unsupported(served, tmp_path: Path) -> None:
     served.routes["https://example.org/r.pdf"] = FakeResponse(b"%PDF-1.4 binary", content_type="application/pdf")
     [source] = _one(tmp_path, "Titanic sank.", urls=["https://example.org/r.pdf"])["sources"]
