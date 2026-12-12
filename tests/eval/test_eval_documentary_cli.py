@@ -76,3 +76,31 @@ def test_missing_project_returns_error(cli, tmp_path: Path, capsys) -> None:
 def test_requires_project_or_compare(cli) -> None:
     with pytest.raises(SystemExit):
         cli.main([])
+
+
+def test_partial_overall_is_labelled_with_coverage(cli, tmp_path: Path, capsys) -> None:
+    cli.main([str(_project(tmp_path))])
+
+    printed = capsys.readouterr().out
+    overall_line = next(line for line in printed.splitlines() if line.startswith("Overall"))
+    assert "PARTIAL" in overall_line
+    assert "25% of weight" in overall_line
+    assert "not measured" in overall_line and "clip_match_mean" in overall_line
+    assert "lower bound 1.25 / 10" in printed
+
+
+def test_render_scorecard_complete_card_has_no_partial_label(cli) -> None:
+    card = {"project_id": "x", "overall": 9.5, "partial": False, "coverage": 1.0,
+            "measured_weight": 1.0, "unmeasured_scored": [], "overall_lower_bound": 9.5,
+            "metrics": {}, "thresholds": {}, "missing": []}
+
+    text = cli.render_scorecard(card)
+
+    assert "PARTIAL" not in text
+    assert "9.50 / 10" in text
+
+
+def test_render_scorecard_reads_old_json_without_coverage(cli) -> None:
+    text = cli.render_scorecard({"project_id": "x", "overall": 7.0, "metrics": {}})
+
+    assert "7.00 / 10" in text

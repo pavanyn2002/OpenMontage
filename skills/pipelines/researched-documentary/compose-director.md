@@ -97,4 +97,6 @@ Write `render_report` (output path, duration, chapters, footage_stats, total cos
 
 After the run, score it: `python scripts/eval_documentary.py projects/<id> --json
 projects/<id>/renders/scorecard.json`. Report the overall score and any failed
-thresholds to the user along with the video.
+thresholds to the user along with the video. If the Overall line says `PARTIAL`,
+report it that way ("9.8/10 over 85% of weight; clip_match_mean not measured")
+and give the lower bound; never quote a partial overall as the full score.

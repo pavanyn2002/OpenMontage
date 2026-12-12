@@ -51,6 +51,34 @@ that are available, times 10. See ``WEIGHTS`` and ``_subscores``:
 - cost       0.10: 1 up to $0.50/min, falling linearly to 0 at $2.00/min.
 
 ``claims_total`` and ``wall_time_seconds`` are reported but not scored.
+
+Coverage: missing evidence must not raise the score
+---------------------------------------------------
+Renormalising means an unmeasured metric drops out instead of counting
+against the run: a run with perfect render/fact-check numbers and no
+``clip_match_mean`` scores 10, not 8.5. That is the right *estimate* (the
+weights of what was measured, in proportion) but the wrong *claim* when
+printed alone, because it reads as "everything was checked".
+
+``overall`` keeps that meaning, so it stays comparable with scorecards saved
+before coverage was reported, and a metric that is merely unknown is not
+confused with one that failed (scoring it 0 would turn one unreadable
+artifact into a quality collapse). It never travels alone, though:
+
+- ``measured_weight`` / ``total_weight`` / ``coverage``: how much of the
+  weight the overall stands on (0.85 / 1.0 / 0.85 without clip_match_mean).
+- ``partial``: True when any scored metric is unmeasured.
+- ``unmeasured_scored``: the scored metrics that were not measured.
+- ``overall_lower_bound``: the same weighted sum with unmeasured metrics
+  counted as 0, i.e. what the run is guaranteed to score once they are.
+
+``scripts/eval_documentary.py`` prints the coverage on the Overall line
+(``Overall: 9.81 / 10  PARTIAL: over 85% of weight, not measured:
+clip_match_mean``) plus the lower bound.
+
+Relative output paths (render_report/final_review) are resolved against the
+project dir, the cwd, then the project's ancestors, so a repo-relative
+``projects/<id>/renders/final.mp4`` is found from any working directory.
 """
 
 from __future__ import annotations
@@ -65,7 +93,7 @@ from typing import Any, Callable, Iterable, Optional
 
 log = logging.getLogger(__name__)
 
-SCORECARD_VERSION = "1.0"
+SCORECARD_VERSION = "1.1"  # 1.1: coverage fields added; nothing renamed
 
 FOOTAGE_TYPES = frozenset({"video", "image", "animation"})
 GENERATED_SUBTYPES = frozenset({"ai_generated", "generated"})
@@ -298,7 +326,11 @@ def _resolve_path(raw: Any, project_dir: Path) -> Optional[Path]:
     if not isinstance(raw, str) or not raw:
         return None
     path = Path(raw)
-    candidates = [path] if path.is_absolute() else [project_dir / path, Path.cwd() / path]
+    if path.is_absolute():
+        candidates = [path]
+    else:
+        bases = [project_dir, Path.cwd(), *project_dir.resolve().parents]
+        candidates = [base / path for base in bases]
     for candidate in candidates:
         if candidate.exists():
             return candidate
@@ -395,11 +427,28 @@ def _subscores(metrics: dict[str, Any]) -> dict[str, float]:
 
 
 def overall_score(metrics: dict[str, Any]) -> Optional[float]:
+    """Weighted mean over the measured metrics (renormalised), 0-10."""
     subscores = _subscores(metrics)
     if not subscores:
         return None
     weight = sum(WEIGHTS[name] for name in subscores)
     return round(10.0 * sum(WEIGHTS[name] * s for name, s in subscores.items()) / weight, 2)
+
+
+def coverage_report(metrics: dict[str, Any]) -> dict[str, Any]:
+    """How much of the scored weight was measured, and the score if the rest were 0."""
+    subscores = _subscores(metrics)
+    total = sum(WEIGHTS.values())
+    measured = sum(WEIGHTS[name] for name in subscores)
+    weighted = sum(WEIGHTS[name] * s for name, s in subscores.items())
+    return {
+        "measured_weight": round(measured, 4),
+        "total_weight": round(total, 4),
+        "coverage": round(measured / total, 4) if total else 0.0,
+        "partial": measured < total - 1e-9,
+        "unmeasured_scored": [name for name in WEIGHTS if name not in subscores],
+        "overall_lower_bound": round(10.0 * weighted / total, 2) if subscores else None,
+    }
 
 
 def evaluate_thresholds(metrics: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -455,7 +504,10 @@ def score_project(project_dir: Path, pipeline_dir: Optional[Path] = None) -> dic
 
     Returns:
         ``{"scorecard_version", "project_id", "project_dir", "metrics",
-        "overall", "weights", "thresholds", "missing"}``. ``metrics`` holds
+        "overall", "weights", "thresholds", "missing"}`` plus the coverage
+        fields from ``coverage_report`` (``measured_weight``, ``total_weight``,
+        ``coverage``, ``partial``, ``unmeasured_scored``,
+        ``overall_lower_bound``). ``metrics`` holds
         every key in ``METRIC_KEYS`` (``None`` when it could not be computed);
         ``thresholds[name]`` is ``{"op", "limit", "value", "passed"}``.
     """
@@ -467,6 +519,7 @@ def score_project(project_dir: Path, pipeline_dir: Optional[Path] = None) -> dic
         "project_dir": str(resolved),
         "metrics": metrics,
         "overall": overall_score(metrics),
+        **coverage_report(metrics),
         "weights": dict(WEIGHTS),
         "thresholds": evaluate_thresholds(metrics),
         "missing": [name for name in METRIC_KEYS if metrics[name] is None],
@@ -479,11 +532,17 @@ def _delta(a: Any, b: Any) -> Optional[float]:
 
 
 def compare_scorecards(a: dict[str, Any], b: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Per-metric ``{"a", "b", "delta"}`` (delta = b - a; None when not numeric)."""
-    names: Iterable[str] = ["overall", *dict.fromkeys([*_dict(a.get("metrics")), *_dict(b.get("metrics"))])]
+    """Per-metric ``{"a", "b", "delta"}`` (delta = b - a; None when not numeric).
+
+    ``measured_weight`` is compared too, so a higher overall that rests on less
+    evidence is visible; scorecards saved before it existed give ``None``.
+    """
+    top_level = ("overall", "measured_weight")
+    metric_names = dict.fromkeys([*_dict(a.get("metrics")), *_dict(b.get("metrics"))])
+    names: Iterable[str] = [*top_level, *metric_names]
     result = {}
     for name in names:
-        a_value = a.get(name) if name == "overall" else _dict(a.get("metrics")).get(name)
-        b_value = b.get(name) if name == "overall" else _dict(b.get("metrics")).get(name)
+        a_value = a.get(name) if name in top_level else _dict(a.get("metrics")).get(name)
+        b_value = b.get(name) if name in top_level else _dict(b.get("metrics")).get(name)
         result[name] = {"a": a_value, "b": b_value, "delta": _delta(a_value, b_value)}
     return result
