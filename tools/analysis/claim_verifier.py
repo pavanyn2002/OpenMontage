@@ -38,6 +38,8 @@ meaning, negation or causality. The agent reads the passages and decides.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import socket
 import importlib
 import io
 import json
@@ -138,14 +140,62 @@ def read_cached_text(cache_dir: Path | str, url: str) -> Optional[str]:
     return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
-def _fetch_http(url: str, timeout: float) -> Fetched:
+MAX_REDIRECTS = 5
+
+
+def _resolve_host(host: str) -> list[str]:
+    """Addresses ``host`` resolves to (test seam)."""
+    return sorted({info[4][0] for info in socket.getaddrinfo(host, None)})
+
+
+def _check_public_host(url: str) -> None:
+    """Refuse loopback, private, link-local and other non-public targets.
+
+    Source URLs come from web research, so a hostile page could otherwise
+    steer the tool at cloud metadata endpoints or services on the local
+    network. (A DNS answer that changes between this check and the request
+    is not covered; this is a guard for an agent tool, not a proxy.)
+    """
+    host = urllib.parse.urlparse(url).hostname
+    if not host:
+        raise FetchError("blocked_address: URL has no host")
     try:
-        resp = requests.get(
+        addresses = [host] if _is_ip_literal(host) else _resolve_host(host)
+    except OSError as exc:
+        raise FetchError(f"connection_error: cannot resolve {host}: {exc}") from exc
+    for address in addresses:
+        if not ipaddress.ip_address(address.split("%")[0]).is_global:
+            raise FetchError(f"blocked_address: {host} resolves to non-public {address}")
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _fetch_http(url: str, timeout: float) -> Fetched:
+    for _ in range(MAX_REDIRECTS + 1):
+        _check_public_host(url)
+        resp = _get_once(url, timeout)
+        location = resp.headers.get("Location") if 300 <= resp.status_code < 400 else None
+        if not location:
+            return _read_body(resp, url)
+        resp.close()
+        url = urllib.parse.urljoin(url, location)
+    raise FetchError(f"too_many_redirects: more than {MAX_REDIRECTS}")
+
+
+def _get_once(url: str, timeout: float):
+    try:
+        return requests.get(
             url,
             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5"},
             timeout=timeout,
             stream=True,
-            allow_redirects=True,
+            allow_redirects=False,
         )
     except requests.Timeout as exc:
         raise FetchError(f"timeout: {exc}") from exc
@@ -153,6 +203,9 @@ def _fetch_http(url: str, timeout: float) -> Fetched:
         raise FetchError(f"connection_error: {exc}") from exc
     except requests.RequestException as exc:
         raise FetchError(f"request_error: {exc}") from exc
+
+
+def _read_body(resp, url: str) -> Fetched:
     try:
         if resp.status_code >= 400:
             raise FetchError(f"http_{resp.status_code}")

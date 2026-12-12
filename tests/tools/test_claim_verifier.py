@@ -24,10 +24,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class FakeResponse:
-    def __init__(self, body: bytes, status: int = 200, content_type: str = "text/html; charset=utf-8", url: str = URL):
+    def __init__(self, body: bytes, status: int = 200, content_type: str = "text/html; charset=utf-8", url: str = URL,
+                 location: str | None = None):
         self._body = body
         self.status_code = status
         self.headers = {"Content-Type": content_type}
+        if location:
+            self.headers["Location"] = location
         self.url = url
 
     def iter_content(self, chunk_size: int = 1):
@@ -42,6 +45,12 @@ class FakeResponse:
 def _force_stdlib_extractors(monkeypatch):
     """Tests are deterministic regardless of which optional extractors are installed."""
     monkeypatch.setattr(cv, "_import_optional", lambda name: None)
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    """Host names resolve to a public address offline; IP literals stay as-is."""
+    monkeypatch.setattr(cv, "_resolve_host", lambda host: ["93.184.216.34"])
 
 
 @pytest.fixture
@@ -337,3 +346,45 @@ def test_summary_and_rules_present(served, tmp_path: Path) -> None:
     assert data["summary"]["none"] == 1
     assert data["summary"]["total_claims"] == 2
     assert "strong" in data["rules"]
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:8080/admin",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.5/internal",
+    "http://[::1]/",
+])
+def test_private_and_internal_addresses_are_refused(served, tmp_path: Path, url: str) -> None:
+    [source] = _one(tmp_path, "Titanic sank.", urls=[url])["sources"]
+
+    assert source["fetched"] is False
+    assert source["fetch_error"].startswith("blocked_address")
+    assert not any(call["url"] == url for call in served.calls)
+
+
+def test_host_resolving_to_private_address_is_refused(served, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(cv, "_resolve_host", lambda host: ["192.168.1.10"])
+
+    [source] = _one(tmp_path, "Titanic sank.")["sources"]
+
+    assert source["fetch_error"].startswith("blocked_address")
+    assert served.calls == []
+
+
+def test_redirect_to_internal_address_is_refused(served, tmp_path: Path) -> None:
+    served.routes[URL] = FakeResponse(b"", status=302, location="http://169.254.169.254/latest/")
+
+    [source] = _one(tmp_path, "Titanic sank.")["sources"]
+
+    assert source["fetch_error"].startswith("blocked_address")
+    assert [call["url"] for call in served.calls] == [URL]
+
+
+def test_public_redirect_is_followed(served, tmp_path: Path) -> None:
+    served.routes[URL] = FakeResponse(b"", status=301, location="/titanic-moved")
+    served.routes["https://example.org/titanic-moved"] = FakeResponse(TITANIC_HTML)
+
+    claim = _one(tmp_path, "Only 705 people survived.")
+
+    assert claim["sources"][0]["fetched"] is True
+    assert all(call.get("allow_redirects") is False for call in served.calls)
