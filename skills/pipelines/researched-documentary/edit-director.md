@@ -37,7 +37,8 @@ text card of up to 5 seconds may run past the timeline; put it in the last chapt
   `"crossfade"` at chapter boundaries.
 - **Clip shorter than its slot**: slow it with `speed` down to 0.75 at most, or split
   the slot across two clips. Do not freeze frames.
-- **Still image**: `source` = asset id, with `animation: "ken_burns"`.
+- **Still image**: `source` = asset id, with `"transform": {"animation": "ken_burns"}`
+  (or `zoom_in` / `zoom_out`); it renders as a native image scene with a slow move.
 - **Text card**: `type: "text_card"`, `text` = the line, `source: ""`.
 - **Stat card**: for a key number the narration states, use `type: "stat_card"`,
   `value` ("73%"), `label` (a few words), and `source_name` (the publisher from the
