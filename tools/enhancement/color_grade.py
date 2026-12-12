@@ -19,6 +19,14 @@ from tools.base_tool import (
     ToolStability,
     ToolTier,
 )
+from tools.enhancement.color_match import (
+    DEFAULT_STRENGTH,
+    SAMPLE_FRAMES,
+    analyse_clip,
+    plan_correction,
+    resolve_target,
+    sample_pixels,
+)
 
 
 # Built-in grading profiles using FFmpeg colorbalance/curves/eq filters
@@ -83,7 +91,7 @@ PROFILES = {
 
 class ColorGrade(BaseTool):
     name = "color_grade"
-    version = "0.1.0"
+    version = "0.2.0"
     tier = ToolTier.CORE
     capability = "enhancement"
     provider = "ffmpeg"
@@ -99,13 +107,67 @@ class ColorGrade(BaseTool):
         "grade_preset",
         "grade_lut",
         "grade_custom",
+        "color_match",
     ]
 
     input_schema = {
         "type": "object",
         "required": ["input_path"],
         "properties": {
+            "operation": {
+                "type": "string",
+                "enum": ["grade", "match"],
+                "default": "grade",
+                "description": (
+                    "grade: apply a profile, LUT or custom filter. "
+                    "match: measure the clip (mean luma, saturation, gray-world "
+                    "white balance over sampled frames) and apply a gentle, "
+                    "bounded correction toward `target` or `reference_path`, so "
+                    "mixed stock reads as one film. Writes a new file and reports "
+                    "before/after stats."
+                ),
+            },
             "input_path": {"type": "string"},
+            "reference_path": {
+                "type": "string",
+                "description": (
+                    "match only. Clip whose measured look is the target (e.g. the "
+                    "hero clip of the sequence). Without it the neutral default "
+                    "profile is used."
+                ),
+            },
+            "target": {
+                "type": "object",
+                "description": (
+                    "match only. Override target stats: luma (mean, 0-1, default "
+                    "0.45) and/or saturation (mean HSV saturation, 0-1, default "
+                    "0.32). White balance always targets neutral, or the "
+                    "reference clip's cast."
+                ),
+                "properties": {
+                    "luma": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+                    "saturation": {"type": "number", "minimum": 0, "maximum": 1},
+                },
+                "additionalProperties": False,
+            },
+            "strength": {
+                "type": "number",
+                "minimum": 0.0,
+                "maximum": 1.0,
+                "default": DEFAULT_STRENGTH,
+                "description": (
+                    "match only. Fraction of the full correction to apply. Each "
+                    "correction is also clamped (gamma within ~0.4 stop, "
+                    "saturation +/-20%, per-channel white balance +/-6%)."
+                ),
+            },
+            "samples": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60,
+                "default": SAMPLE_FRAMES,
+                "description": "match only. Frames sampled across the clip for analysis.",
+            },
             "output_path": {"type": "string"},
             "profile": {
                 "type": "string",
@@ -130,7 +192,10 @@ class ColorGrade(BaseTool):
     }
 
     resource_profile = ResourceProfile(cpu_cores=2, ram_mb=1024, vram_mb=0, disk_mb=2000)
-    idempotency_key_fields = ["input_path", "profile", "lut_path", "intensity", "custom_vf"]
+    idempotency_key_fields = [
+        "input_path", "profile", "lut_path", "intensity", "custom_vf",
+        "operation", "reference_path", "target", "strength", "samples",
+    ]
     side_effects = ["writes graded video to output_path"]
     user_visible_verification = [
         "Compare graded output with original for color accuracy",
@@ -141,6 +206,8 @@ class ColorGrade(BaseTool):
         input_path = Path(inputs["input_path"])
         if not input_path.exists():
             return ToolResult(success=False, error=f"Input not found: {input_path}")
+        if inputs.get("operation", "grade") == "match":
+            return self._match(inputs, input_path)
 
         output_path = Path(
             inputs.get("output_path", str(input_path.with_stem(f"{input_path.stem}_graded")))
@@ -215,6 +282,58 @@ class ColorGrade(BaseTool):
             )
 
         return vf
+
+    def _match(self, inputs: dict[str, Any], input_path: Path) -> ToolResult:
+        """Normalize one clip's exposure, saturation and white balance."""
+        strength = inputs.get("strength", DEFAULT_STRENGTH)
+        if not isinstance(strength, (int, float)) or not 0.0 <= strength <= 1.0:
+            return ToolResult(success=False, error="strength must be a number in [0, 1]")
+        reference_path = inputs.get("reference_path")
+        if reference_path and not Path(reference_path).exists():
+            return ToolResult(success=False, error=f"Reference clip not found: {reference_path}")
+        samples = int(inputs.get("samples", SAMPLE_FRAMES))
+        output_path = Path(
+            inputs.get("output_path", str(input_path.with_stem(f"{input_path.stem}_matched")))
+        )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        start = time.time()
+        try:
+            reference = analyse_clip(Path(reference_path), samples) if reference_path else None
+            target = resolve_target(reference, inputs.get("target"))
+            before, correction = plan_correction(
+                sample_pixels(input_path, samples), target, float(strength)
+            )
+            vf = correction.to_filter()
+            self.run_command([
+                "ffmpeg", "-y", "-i", str(input_path),
+                "-vf", vf,
+                "-c:v", inputs.get("codec", "libx264"), "-crf", str(inputs.get("crf", 20)),
+                "-pix_fmt", "yuv420p",
+                "-c:a", "copy",
+                str(output_path),
+            ])
+            after = analyse_clip(output_path, samples)
+        except Exception as e:
+            return ToolResult(success=False, error=f"Colour match failed: {e}")
+
+        return ToolResult(
+            success=True,
+            data={
+                "operation": "match",
+                "input": str(input_path),
+                "output": str(output_path),
+                "reference": reference_path,
+                "strength": strength,
+                "target": target.to_dict(),
+                "before": before.to_dict(),
+                "after": after.to_dict(),
+                "correction": correction.to_dict(),
+                "filter": vf,
+            },
+            artifacts=[str(output_path)],
+            duration_seconds=round(time.time() - start, 2),
+        )
 
     @staticmethod
     def list_profiles() -> dict[str, str]:
