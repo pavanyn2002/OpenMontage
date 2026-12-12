@@ -20,6 +20,40 @@ from tools.base_tool import (
     ToolTier,
 )
 
+# Long-edge cap per requested quality. Pexels labels 1280/1920-wide files
+# "hd" and 640/960-wide files "sd"; newer videos leave `quality` null, so
+# the cap stands in for the label (and keeps us off 4K downloads).
+_QUALITY_LONG_EDGE_CAP = {"hd": 1920, "sd": 960}
+
+
+def _long_edge(video_file: dict) -> int:
+    return max(int(video_file.get("width") or 0), int(video_file.get("height") or 0))
+
+
+def select_video_file(video_files: list[dict], preferred_quality: str = "hd") -> dict | None:
+    """Pick the rendition to download from a Pexels ``video_files`` list.
+
+    1. The largest file whose ``quality`` label matches ``preferred_quality``.
+    2. Otherwise (e.g. ``quality: null``), the largest file whose long edge
+       fits the cap for that quality.
+    3. Otherwise the smallest file above the cap, the closest to it.
+    """
+    files = [
+        f for f in video_files
+        if f.get("link") and f.get("quality") != "hls" and _long_edge(f) > 0
+    ]
+    if not files:
+        return None
+    largest_first = sorted(files, key=_long_edge, reverse=True)
+
+    labelled = [f for f in largest_first if f.get("quality") == preferred_quality]
+    if labelled:
+        return labelled[0]
+
+    cap = _QUALITY_LONG_EDGE_CAP.get(preferred_quality, _QUALITY_LONG_EDGE_CAP["hd"])
+    within_cap = [f for f in largest_first if _long_edge(f) <= cap]
+    return within_cap[0] if within_cap else largest_first[-1]
+
 
 class PexelsVideo(BaseTool):
     name = "pexels_video"
@@ -163,16 +197,7 @@ class PexelsVideo(BaseTool):
             video = videos[0]
             preferred_quality = inputs.get("preferred_quality", "hd")
 
-            # Pick the best matching video file
-            video_files = video.get("video_files", [])
-            selected_file = None
-            for vf in sorted(video_files, key=lambda x: x.get("width", 0), reverse=True):
-                if vf.get("quality") == preferred_quality:
-                    selected_file = vf
-                    break
-            if not selected_file and video_files:
-                selected_file = video_files[0]
-
+            selected_file = select_video_file(video.get("video_files", []), preferred_quality)
             if not selected_file:
                 return ToolResult(success=False, error="No downloadable video file found.")
 
