@@ -80,10 +80,17 @@ def spread_cue_words(start_ms: int, end_ms: int, text: str) -> list[dict[str, An
 
 
 def srt_to_word_captions(text: str) -> list[dict[str, Any]]:
-    """Convert SRT (or WebVTT) text to caption words."""
+    """Convert SRT (or WebVTT) text to caption words.
+
+    The last word of each cue carries ``pageBreakAfter`` so CaptionOverlay
+    never shows the tail of one cue on the same page as the next.
+    """
     captions: list[dict[str, Any]] = []
     for start_ms, end_ms, body in parse_srt_cues(text):
-        captions.extend(spread_cue_words(start_ms, end_ms, body))
+        words = spread_cue_words(start_ms, end_ms, body)
+        if words:
+            words[-1] = {**words[-1], "pageBreakAfter": True}
+        captions.extend(words)
     return captions
 
 

@@ -55,6 +55,13 @@ def test_srt_words_keep_text_and_stay_inside_their_cue() -> None:
             assert b["startMs"] == a["endMs"]
 
 
+def test_srt_cue_ends_break_caption_pages() -> None:
+    """A caption page must not mix the end of one cue with the next cue."""
+    words = srt_to_word_captions(SRT)
+    breaks = [i for i, w in enumerate(words) if w.get("pageBreakAfter")]
+    assert breaks == [len(CUE_WORDS[0]) - 1, len(words) - 1]
+
+
 def test_srt_word_timings_are_monotonic() -> None:
     words = srt_to_word_captions(SRT)
     starts = [w["startMs"] for w in words]
