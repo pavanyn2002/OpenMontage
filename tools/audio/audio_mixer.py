@@ -7,10 +7,12 @@ not installed.
 
 from __future__ import annotations
 
+import json
 import math
+import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from tools.base_tool import (
     BaseTool,
@@ -23,10 +25,34 @@ from tools.base_tool import (
     ToolTier,
 )
 
+# Integrated loudness targets (LUFS) for named delivery platforms.
+LOUDNESS_PRESETS: dict[str, float] = {
+    "youtube": -14.0,     # YouTube / TikTok / Instagram / Spotify
+    "social": -14.0,
+    "podcast": -16.0,     # Apple Podcasts
+    "broadcast": -23.0,   # EBU R128
+}
+# True-peak ceiling for precise (two-pass) loudness targeting.
+TRUE_PEAK_LIMIT_DBTP = -1.0
+# Loudness range target. Two-pass linear mode needs target LRA >= measured
+# LRA, so the measured value is used when larger, capped at the range older
+# ffmpeg builds accept.
+DEFAULT_LRA = 11.0
+MAX_LRA = 20.0
+# Below this the premix is effectively silent and has no loudness to scale.
+SILENCE_FLOOR_LUFS = -70.0
+# Acceptable delivered-loudness error before a gain correction pass runs,
+# and how many corrections may run before reporting an honest miss.
+LOUDNESS_TOLERANCE_LU = 0.5
+MAX_LOUDNESS_CORRECTIONS = 2
+# Headroom under the true-peak ceiling for the oversampled limiter path.
+TRUE_PEAK_MARGIN_DB = 0.3
+_LOUDNORM_JSON = re.compile(r"\{[^{}]*\}")
+
 
 class AudioMixer(BaseTool):
     name = "audio_mixer"
-    version = "0.1.2"
+    version = "0.1.3"
     tier = ToolTier.CORE
     capability = "audio_processing"
     provider = "ffmpeg"
@@ -143,7 +169,22 @@ class AudioMixer(BaseTool):
                     "YouTube/TikTok/IG per sound-design.md. Matches the "
                     "edit_decisions.metadata.loudnorm_target convention — directors "
                     "should forward that field here so the executed loudness matches "
-                    "the platform the asset targets."
+                    "the platform the asset targets. For full_mix, passing this "
+                    "explicitly switches to precise two-pass loudness targeting "
+                    "(see loudness_preset)."
+                ),
+            },
+            "loudness_preset": {
+                "type": "string",
+                "enum": list(LOUDNESS_PRESETS),
+                "description": (
+                    "full_mix only. Named delivery loudness: youtube/social = -14 "
+                    "LUFS, podcast = -16, broadcast = -23 (EBU R128). Enables "
+                    "two-pass EBU R128 loudnorm (measure, then apply with the "
+                    "measured values) with a -1 dBTP true-peak ceiling, and "
+                    "reports the measured output loudness. An explicit "
+                    "loudnorm_target overrides the preset; normalize=false "
+                    "disables both."
                 ),
             },
             "video_path": {
@@ -203,7 +244,7 @@ class AudioMixer(BaseTool):
     idempotency_key_fields = [
         "operation", "tracks", "ducking", "primary_audio", "secondary_audio",
         "duck_level", "input_path", "normalize", "loudnorm_target",
-        "video_path", "music_path", "music_volume", "segments",
+        "loudness_preset", "video_path", "music_path", "music_volume", "segments",
         "fade_duration", "target_duration",
     ]
     side_effects = ["writes mixed audio file to output_path"]
@@ -246,6 +287,194 @@ class AudioMixer(BaseTool):
         option is missing from older FFmpeg builds (e.g. 4.x).
         """
         return f"[{in_label}]alimiter=limit=1:level=0[{out_label}]"
+
+    @staticmethod
+    def _precise_loudness_target(inputs: dict[str, Any]) -> float | None:
+        """Return the LUFS target for two-pass normalization, or None.
+
+        Precise mode is opt-in so the historical single-pass behaviour is
+        unchanged: it engages only when the caller names a ``loudness_preset``
+        or passes ``loudnorm_target`` explicitly. An explicit numeric target
+        wins over a preset; ``normalize=false`` disables loudness processing
+        altogether. Raises ValueError for an unknown preset name.
+        """
+        if not inputs.get("normalize", True):
+            return None
+        if "loudnorm_target" in inputs:
+            try:
+                return max(-40.0, min(0.0, float(inputs["loudnorm_target"])))
+            except (TypeError, ValueError):
+                pass
+        preset = inputs.get("loudness_preset")
+        if preset is None:
+            return None
+        if preset not in LOUDNESS_PRESETS:
+            raise ValueError(
+                f"Unknown loudness_preset {preset!r}; "
+                f"expected one of {sorted(LOUDNESS_PRESETS)}"
+            )
+        return LOUDNESS_PRESETS[preset]
+
+    @staticmethod
+    def _parse_loudnorm_json(stderr: str) -> dict[str, Any]:
+        """Extract the JSON stats block loudnorm prints to stderr."""
+        blocks = _LOUDNORM_JSON.findall(stderr or "")
+        if not blocks:
+            raise ValueError("loudnorm did not report measurements")
+        return json.loads(blocks[-1])
+
+    def _measure_file_loudness(self, path: Path) -> dict[str, Any]:
+        """Measure a finished file's integrated loudness and true peak."""
+        cmd = [
+            "ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
+            "-af", "loudnorm=print_format=json", "-f", "null", "-",
+        ]
+        return self._parse_loudnorm_json(self.run_command(cmd).stderr)
+
+    def _render_full_mix(
+        self,
+        input_args: list[str],
+        filter_parts: list[str],
+        final_filter: str,
+        output: str,
+        tail_args: list[str],
+    ) -> str:
+        """Run the full_mix graph with ``final_filter`` appended; return stderr."""
+        out_label = "[measured]" if output == "-" else "[out]"
+        cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y", *input_args]
+        cmd.extend(["-filter_complex", ";".join([*filter_parts, final_filter])])
+        cmd.extend(["-map", out_label, *tail_args])
+        cmd.extend(["-f", "null", "-"] if output == "-" else [output])
+        return self.run_command(cmd).stderr
+
+    @staticmethod
+    def _gain_limit_filter(in_label: str, gain_db: float, ceiling_dbtp: float) -> str:
+        """Static gain followed by an oversampled peak limiter.
+
+        Used when one linear gain to the target would push true peaks past the
+        ceiling (where loudnorm silently drops to its imprecise dynamic mode).
+        Limiting at 4x the delivery rate approximates true-peak detection; the
+        small margin absorbs the inter-sample overs added by resampling back.
+        """
+        limit = 10 ** ((ceiling_dbtp - TRUE_PEAK_MARGIN_DB) / 20)
+        return (
+            f"[{in_label}]volume={gain_db:.3f}dB,aresample=192000,"
+            f"alimiter=limit={limit:.4f}:level=0:attack=1:release=50,"
+            f"aresample=48000[out]"
+        )
+
+    @staticmethod
+    def _linear_loudnorm_filter(in_label: str, target: float, premix: dict[str, Any]) -> str:
+        """Second-pass loudnorm fed the first-pass measurements (linear mode)."""
+        lra = min(MAX_LRA, max(DEFAULT_LRA, float(premix["input_lra"])))
+        return (
+            f"[{in_label}]loudnorm=I={target}:TP={TRUE_PEAK_LIMIT_DBTP}:LRA={lra}"
+            f":measured_I={premix['input_i']}:measured_TP={premix['input_tp']}"
+            f":measured_LRA={premix['input_lra']}"
+            f":measured_thresh={premix['input_thresh']}"
+            f":offset={premix['target_offset']}:linear=true"
+            ":print_format=json,aresample=48000[out]"
+        )
+
+    def _two_pass_loudnorm(
+        self,
+        input_args: list[str],
+        filter_parts: list[str],
+        premix_label: str,
+        target: float,
+        output_path: Path,
+        tail_args: list[str],
+    ) -> dict[str, Any]:
+        """Measure the premix, then normalize it with the measured values.
+
+        Single-pass loudnorm runs in dynamic mode and only approximates the
+        target. Pass 1 measures the premix (EBU R128 integrated loudness, LRA,
+        true peak). Pass 2 feeds those values back into loudnorm in linear
+        mode, one exact gain, when the true-peak ceiling allows; otherwise it
+        applies the gain through an oversampled limiter. The delivered file is
+        then measured, and a bounded number of gain corrections run if it
+        missed the target, so the reported loudness is what was delivered.
+        """
+        tp = TRUE_PEAK_LIMIT_DBTP
+        premix = self._parse_loudnorm_json(self._render_full_mix(
+            input_args, filter_parts,
+            f"[{premix_label}]loudnorm=I={target}:TP={tp}:LRA={DEFAULT_LRA}"
+            ":print_format=json[measured]",
+            "-", tail_args,
+        ))
+        premix_i = float(premix["input_i"])
+
+        def render(final_filter: str) -> dict[str, Any]:
+            self._render_full_mix(
+                input_args, filter_parts, final_filter, str(output_path), tail_args,
+            )
+            return self._measure_file_loudness(output_path)
+
+        if not math.isfinite(premix_i) or premix_i < SILENCE_FLOOR_LUFS:
+            # Nothing to scale: write the mix clip-guarded and say so.
+            kind = "skipped_silent"
+            delivered = render(self._limiter_filter(premix_label, "out"))
+        else:
+            gain = target - premix_i
+            if float(premix["input_tp"]) + gain <= tp:
+                kind = "linear"
+                first = self._linear_loudnorm_filter(premix_label, target, premix)
+            else:
+                kind = "gain_limited"
+                first = self._gain_limit_filter(premix_label, gain, tp)
+            kind, delivered = self._correct_loudness(
+                render, premix_label, target, gain, (kind, first, render(first)),
+            )
+
+        measured_i = float(delivered["input_i"])
+        return {
+            "loudness_mode": "two_pass",
+            "loudness_target_lufs": target,
+            "true_peak_limit_dbtp": tp,
+            "premix_integrated_lufs": premix_i,
+            "normalization_type": kind,
+            "measured_integrated_lufs": measured_i,
+            "measured_true_peak_dbtp": float(delivered["input_tp"]),
+            "measured_lra": float(delivered["input_lra"]),
+            "loudness_on_target": (
+                math.isfinite(measured_i)
+                and abs(target - measured_i) <= LOUDNESS_TOLERANCE_LU
+            ),
+        }
+
+    def _correct_loudness(
+        self,
+        render: Callable[[str], dict[str, Any]],
+        premix_label: str,
+        target: float,
+        gain: float,
+        first: tuple[str, str, dict[str, Any]],
+    ) -> tuple[str, dict[str, Any]]:
+        """Nudge gain until the delivered file is within tolerance.
+
+        Runs at most MAX_LOUDNESS_CORRECTIONS extra renders through the
+        limiter path. Heavy limiting can lose loudness as gain rises, so the
+        attempt closest to the target is what ships, re-rendered if a later
+        attempt overwrote it.
+        """
+        def miss(measured: dict[str, Any]) -> float:
+            value = abs(target - float(measured["input_i"]))
+            return value if math.isfinite(value) else math.inf
+
+        best = first
+        latest = first
+        for _ in range(MAX_LOUDNESS_CORRECTIONS):
+            error = target - float(latest[2]["input_i"])
+            if not math.isfinite(error) or abs(error) <= LOUDNESS_TOLERANCE_LU:
+                break
+            gain += error
+            final = self._gain_limit_filter(premix_label, gain, TRUE_PEAK_LIMIT_DBTP)
+            latest = ("gain_limited", final, render(final))
+            if miss(latest[2]) < miss(best[2]):
+                best = latest
+        if best is not latest:
+            render(best[1])
+        return best[0], best[2]
 
     def _track_filters(self, track: dict[str, Any]) -> list[str]:
         """Build per-track filters on the source timeline before scheduling it.
@@ -555,6 +784,10 @@ class AudioMixer(BaseTool):
                 return ToolResult(success=False, error="target_duration must be a positive number")
             if target <= 0:
                 return ToolResult(success=False, error="target_duration must be greater than zero")
+        try:
+            loudness_target = self._precise_loudness_target(inputs)
+        except ValueError as exc:
+            return ToolResult(success=False, error=str(exc))
 
         speech_tracks = [t for t in tracks if t.get("role") in ("speech", "primary")]
         music_tracks = [t for t in tracks if t.get("role") in ("music", "secondary")]
@@ -677,23 +910,33 @@ class AudioMixer(BaseTool):
             )
             premix_label = "premix_duration"
 
-        # Normalize
-        if normalize:
-            filter_parts.append(self._loudnorm_filter(inputs, premix_label, "out"))
+        tail_args = ["-t", str(target)] if target is not None else []
+        loudness_report: dict[str, Any] = {}
+        if loudness_target is not None:
+            loudness_report = self._two_pass_loudnorm(
+                input_args,
+                [p for p in filter_parts if p],
+                premix_label,
+                loudness_target,
+                output_path,
+                tail_args,
+            )
         else:
-            filter_parts.append(self._limiter_filter(premix_label, "out"))
+            # Normalize
+            if normalize:
+                filter_parts.append(self._loudnorm_filter(inputs, premix_label, "out"))
+            else:
+                filter_parts.append(self._limiter_filter(premix_label, "out"))
 
-        filter_complex = ";".join(p for p in filter_parts if p)
+            filter_complex = ";".join(p for p in filter_parts if p)
 
-        cmd = ["ffmpeg", "-y"]
-        cmd.extend(input_args)
-        cmd.extend(["-filter_complex", filter_complex])
-        cmd.extend(["-map", "[out]"])
-        if target is not None:
-            cmd.extend(["-t", str(target)])
-        cmd.append(str(output_path))
+            cmd = ["ffmpeg", "-y"]
+            cmd.extend(input_args)
+            cmd.extend(["-filter_complex", filter_complex])
+            cmd.extend(["-map", "[out]", *tail_args])
+            cmd.append(str(output_path))
 
-        self.run_command(cmd)
+            self.run_command(cmd)
 
         return ToolResult(
             success=True,
@@ -706,6 +949,7 @@ class AudioMixer(BaseTool):
                 "normalized": normalize,
                 "target_duration": target_duration,
                 "output": str(output_path),
+                **loudness_report,
             },
             artifacts=[str(output_path)],
         )
