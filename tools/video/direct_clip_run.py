@@ -5,7 +5,7 @@ Per query:
 1. **Search phase.** Every selected source is searched concurrently
    (respecting the run deadline, a per-query budget and the
    `SearchFailureTracker` circuit breaker) and the candidates are pooled.
-2. **Rank.** `tools.video.clip_relevance.rank_pool` scores each candidate's
+2. **Rank.** `tools.video.stock_sources.relevance.rank_pool` scores each candidate's
    text against the query (plus optional ``description`` / ``must_include``)
    and drops those under ``min_relevance``. Ties go to candidates whose
    known size/duration fit the filters, then to source order.
@@ -36,8 +36,10 @@ from typing import Any, Optional
 
 from tools.base_tool import ToolResult
 
-DEFAULT_MIN_RELEVANCE = 0.35
+from tools.video.stock_sources.relevance import DEFAULT_MIN_RELEVANCE  # noqa: E402  (re-exported)
 DEFAULT_MAX_FILE_MB = 150.0
+# A video file smaller than this is a listing, preview or stub, not footage.
+DEFAULT_MIN_VIDEO_KB = 100.0
 MIN_QUERY_BUDGET_SECONDS = 30.0
 _FAIR_SHARE_MULTIPLIER = 2.0
 _SEARCH_BUDGET_SHARE = 0.6
@@ -93,6 +95,10 @@ def parse_settings(inputs: dict[str, Any]) -> tuple[dict[str, Any], str]:
     max_file_mb = float(raw_cap) if raw_cap is not None else 0.0
     if max_file_mb < 0:
         return {}, f"max_file_mb must be >= 0 (0 disables the cap), got {max_file_mb}"
+    raw_floor = inputs.get("min_video_kb", DEFAULT_MIN_VIDEO_KB)
+    min_video_kb = float(raw_floor) if raw_floor is not None else 0.0
+    if min_video_kb < 0:
+        return {}, f"min_video_kb must be >= 0 (0 disables the floor), got {min_video_kb}"
     return {
         "output_dir": Path(inputs["output_dir"]),
         "filters": dict(inputs.get("filters") or {}),
@@ -102,6 +108,7 @@ def parse_settings(inputs: dict[str, Any]) -> tuple[dict[str, Any], str]:
         "timeout_seconds": float(inputs.get("timeout_seconds", 600)),
         "min_relevance": min_relevance,
         "max_file_mb": max_file_mb,
+        "min_video_kb": min_video_kb,
         "search_only": bool(inputs.get("search_only", False)),
     }, ""
 
@@ -178,6 +185,7 @@ class SearchRun:
         self.queries_started = 0
         self.dropped_low_relevance = 0
         self.skipped_oversize: list[dict] = []
+        self.skipped_undersize: list[dict] = []
         self.query_reports: list[dict] = []
         self.candidates: list[dict] = []
 
@@ -199,7 +207,7 @@ class SearchRun:
         return time.time() >= self.deadline
 
     def _run_query(self, q_spec: dict, *, queries_left: int) -> None:
-        from tools.video.clip_relevance import rank_pool
+        from tools.video.stock_sources.relevance import rank_pool
 
         query = q_spec["query"]
         slot_id = q_spec.get("slot_id", "")
@@ -338,6 +346,9 @@ class SearchRun:
         if self.max_bytes and declared and declared > self.max_bytes:
             self._note_oversize(cand, query, slot_id, declared, "declared")
             return False
+        if self._declared_too_small(cand, declared):
+            self._note_undersize(cand, query, slot_id, declared)
+            return False
 
         existed_before = clip_path.exists()
         try:
@@ -397,6 +408,29 @@ class SearchRun:
             raise _RunTimedOut("thumbnail", query=query, source=source, clip_id=clip_id)
         except Exception:
             pass  # thumbnail failure is non-fatal
+
+    def _declared_too_small(self, cand, declared: Optional[int]) -> bool:
+        floor_kb = self.s["min_video_kb"]
+        is_video = (getattr(cand, "kind", "") or "video") == "video"
+        return bool(is_video and floor_kb and declared and declared < floor_kb * 1024)
+
+    def _note_undersize(self, cand, query: str, slot_id: str, size_bytes: int) -> None:
+        floor_kb = self.s["min_video_kb"]
+        size_kb = round(size_bytes / 1024, 1)
+        self.skipped_undersize.append({
+            "clip_id": cand.clip_id,
+            "source": cand.source,
+            "query": query,
+            "slot_id": slot_id,
+            "size_kb": size_kb,
+            "min_video_kb": floor_kb,
+        })
+        self.errors.append({
+            "phase": "download",
+            "clip_id": cand.clip_id,
+            "source": cand.source,
+            "error": f"undersize: declared {size_kb} KB < min_video_kb {floor_kb}; not footage, skipped",
+        })
 
     def _note_oversize(
         self, cand, query: str, slot_id: str, size_bytes: Optional[int], detected: str
@@ -490,6 +524,8 @@ class SearchRun:
             "max_file_mb": self.s["max_file_mb"],
             "dropped_low_relevance": self.dropped_low_relevance,
             "skipped_oversize": self.skipped_oversize,
+            "min_video_kb": self.s["min_video_kb"],
+            "skipped_undersize": self.skipped_undersize,
             "query_reports": self.query_reports,
         }
         if self.s["search_only"]:

@@ -64,7 +64,7 @@ Then **look at each `sheets/<slot_id>.jpg`** with the Read tool and pick by inde
 more with `download_per_query` if the pick was not in the top two. Each candidate carries
 `provider`, `original_url`, `source_url`, `license` and `creator` for the asset manifest.
 Candidates whose metadata shares too few words with the query are dropped
-(`min_relevance`, default 0.34); lower it for a slot that comes back empty.
+(`min_relevance`, default 0.35); lower it for a slot that comes back empty.
 
 ### 2. Look Before You Pick
 

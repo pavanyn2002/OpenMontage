@@ -17,10 +17,15 @@ import requests
 import tools.video.direct_clip_search as dcs
 import tools.video.stock_sources as stock_sources
 from lib.http_retry import download_to_path
-from tools.video.clip_relevance import candidate_text, rank_pool, score_relevance
+from tools.video.stock_sources.relevance import candidate_text, rank_pool, score_relevance
 from tools.video.direct_clip_search import DirectClipSearch
 from tools.video.stock_sources.base import Candidate
-from tools.video.stock_sources.nasa import VIDEO_RENDITION_PREFERENCE, _pick_video_url
+from tools.video.stock_sources.nasa import (
+    IMAGE_RENDITION_PREFERENCE,
+    VIDEO_RENDITION_PREFERENCE,
+    _pick_image_url,
+    _pick_video_url,
+)
 
 VOYAGER = "Voyager golden record"
 LOGO_TAGS = "Skydance Animation Skydance Media Paramount Pictures 2024 high tone"
@@ -284,6 +289,45 @@ def test_declared_oversize_candidate_is_skipped_and_reported(monkeypatch, tmp_pa
     assert any("oversize" in e["error"] for e in result.data["errors"])
 
 
+def test_declared_tiny_video_is_skipped_as_not_footage(monkeypatch, tmp_path):
+    """archive.org lists a 7.7 KB ".mp4" from a CD-set item: metadata, not footage."""
+    tiny = _cand("archive_org", "cdset", NASA_TAGS, extra={"file_size_bytes": 7730})
+    real = _cand("nasa", "vgr", "Voyager Golden Record cover")
+    archive, nasa = _Source("archive_org", [tiny]), _Source("nasa", [real])
+    _use_sources(monkeypatch, archive, nasa)
+
+    result = _run(tmp_path, clips_per_query=1)
+
+    assert archive.downloads == []
+    assert nasa.downloads == ["nasa_vgr"]
+    [skip] = result.data["skipped_undersize"]
+    assert skip["clip_id"] == "archive_org_cdset"
+    assert skip["min_video_kb"] == dcs.DEFAULT_MIN_VIDEO_KB
+    assert any("undersize" in e["error"] for e in result.data["errors"])
+
+
+def test_min_video_kb_zero_disables_the_floor(monkeypatch, tmp_path):
+    tiny = _cand("archive_org", "cdset", NASA_TAGS, extra={"file_size_bytes": 7730})
+    archive = _Source("archive_org", [tiny])
+    _use_sources(monkeypatch, archive)
+
+    result = _run(tmp_path, clips_per_query=1, min_video_kb=0)
+
+    assert archive.downloads == ["archive_org_cdset"]
+    assert result.data["skipped_undersize"] == []
+
+
+def test_image_candidates_are_not_held_to_the_video_floor(monkeypatch, tmp_path):
+    still = _cand("nasa", "img", NASA_TAGS, extra={"file_size_bytes": 40_000}, download_url="https://nasa.test/img.jpg")
+    still.kind = "image"
+    nasa = _Source("nasa", [still])
+    _use_sources(monkeypatch, nasa)
+
+    _run(tmp_path, [{"query": VOYAGER, "slot_id": "s1", "kind": "image"}], clips_per_query=1)
+
+    assert nasa.downloads == ["nasa_img"]
+
+
 class _StreamResponse:
     status_code = 200
 
@@ -380,6 +424,28 @@ def test_nasa_video_falls_back_to_medium_then_orig():
     assert _pick_video_url(no_large).endswith("~medium.mp4")
     only_orig = [u for u in _NASA_MANIFEST if "~orig" in u or "~preview" in u]
     assert _pick_video_url(only_orig).endswith("~orig.mp4")
+
+
+_NASA_IMAGE_MANIFEST = [
+    "http://images-assets.nasa.gov/image/PIA00452/PIA00452~orig.tif",
+    "http://images-assets.nasa.gov/image/PIA00452/PIA00452~orig.jpg",
+    "http://images-assets.nasa.gov/image/PIA00452/PIA00452~large.jpg",
+    "http://images-assets.nasa.gov/image/PIA00452/PIA00452~medium.jpg",
+    "http://images-assets.nasa.gov/image/PIA00452/PIA00452~small.jpg",
+    "http://images-assets.nasa.gov/image/PIA00452/PIA00452~thumb.jpg",
+]
+
+
+def test_nasa_image_prefers_large_over_multi_megabyte_original():
+    assert IMAGE_RENDITION_PREFERENCE[0] == "large"
+    assert _pick_image_url(_NASA_IMAGE_MANIFEST).endswith("~large.jpg")
+
+
+def test_nasa_image_falls_back_to_original_jpeg_before_tiff():
+    no_large = [u for u in _NASA_IMAGE_MANIFEST if "~large" not in u and "~medium" not in u]
+    assert _pick_image_url(no_large).endswith("~orig.jpg")
+    only_tif = [u for u in _NASA_IMAGE_MANIFEST if u.endswith(".tif")]
+    assert _pick_image_url(only_tif).endswith("~orig.tif")
 
 
 # --- search_only -------------------------------------------------------------------

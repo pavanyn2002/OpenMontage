@@ -27,7 +27,7 @@ What it does per query
 1. Search every available (or specified) StockSource adapter and pool
    the candidates.
 2. Rank the pool by text relevance to the query (title/description/tags,
-   `tools/video/clip_relevance.py`) and drop candidates under
+   `tools/video/stock_sources/relevance.py`) and drop candidates under
    `min_relevance`, so the source that answers first no longer wins.
 3. Download the best `clips_per_query`, skipping any file over
    `max_file_mb` (declared size, Content-Length, or bytes streamed).
@@ -77,6 +77,7 @@ from tools.base_tool import (
 from tools.video.direct_clip_run import (  # noqa: F401 - re-exported for callers/tests
     DEFAULT_MAX_FILE_MB,
     DEFAULT_MIN_RELEVANCE,
+    DEFAULT_MIN_VIDEO_KB,
     MIN_QUERY_BUDGET_SECONDS,
     SearchRun,
     _DeadlineExceeded,
@@ -270,6 +271,17 @@ class DirectClipSearch(BaseTool):
                     "source reports, the HTTP Content-Length, or (failing both) the "
                     "bytes streamed, aborting the download once it passes the cap. "
                     "Skips are listed in skipped_oversize and errors. 0 disables."
+                ),
+            },
+            "min_video_kb": {
+                "type": "number",
+                "default": DEFAULT_MIN_VIDEO_KB,
+                "minimum": 0,
+                "description": (
+                    "Skip a video whose source-reported size is below this many KB: "
+                    "such files are listings, previews or stubs, not footage (e.g. a "
+                    "7.7 KB .mp4 in an archive.org CD-set item). Skips are listed in "
+                    "skipped_undersize and errors. Images are exempt. 0 disables."
                 ),
             },
             "search_only": {

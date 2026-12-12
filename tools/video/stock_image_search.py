@@ -26,6 +26,7 @@ so far.
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 import urllib.parse
@@ -52,11 +53,12 @@ DEFAULT_PER_QUERY = 6
 DEFAULT_DOWNLOAD_PER_QUERY = 2
 DEFAULT_MIN_WIDTH = 1000
 DEFAULT_MAX_WIDTH_PX = 1920
-DEFAULT_MIN_RELEVANCE = 0.34
 DEFAULT_TIMEOUT_SECONDS = 600.0
 SEARCH_PER_PAGE_FLOOR = 10
 MAX_REPORTED_ERRORS = 25
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff"}
+from tools.video.stock_sources.relevance import DEFAULT_MIN_RELEVANCE  # noqa: E402
+
 _UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
@@ -324,10 +326,8 @@ class _Ranked:
     source: Any
     cand: Any
     title: str
-    score: float
+    score: Optional[float]               # None: the candidate had no text to judge
     matched: list[str]
-    tie_break: tuple[float, float]
-    order: int
     record: dict[str, Any] = field(default_factory=dict)
 
 
@@ -419,31 +419,33 @@ class _SearchRun:
         return found
 
     def _rank(self, spec: dict[str, Any], found: list[tuple[Any, Any]]):
-        from tools.video.stock_sources.relevance import score_candidate
+        from tools.video.stock_sources.relevance import rank_pool
 
-        seen: set[str] = set()
-        kept: list[_Ranked] = []
-        low = small = 0
+        source_index = {src.name: i for i, src in enumerate(self.sources)}
+        by_clip: dict[str, Any] = {}
+        pool, seen_urls, small = [], set(), 0
         for order, (src, cand) in enumerate(found):
-            keys = {cand.clip_id, cand.download_url or cand.clip_id}
-            if keys & seen:
+            url = cand.download_url or cand.clip_id
+            if url in seen_urls or cand.clip_id in by_clip:
                 continue
-            seen |= keys
+            seen_urls.add(url)
             if cand.width and self.opts.min_width and cand.width < self.opts.min_width:
                 small += 1
                 continue
-            title = _title_of(cand)
-            text = f"{title} {cand.source_tags}"
-            score, matched = score_candidate(spec["query"], text, spec["must_include"])
-            if score <= 0 or score < self.opts.min_relevance:
+            by_clip[cand.clip_id] = src
+            pool.append((_titled(cand), source_index.get(src.name, len(source_index)), order))
+        query_spec = {"query": spec["query"], "description": spec["description"],
+                      "must_include": spec["must_include"]}
+        ranked, dropped = rank_pool(pool, query_spec, min_relevance=self.opts.min_relevance)
+        low = len(dropped)
+        kept = []
+        for item in ranked:
+            if item.score == 0:
                 low += 1
                 continue
-            # Ties: words in the title beat words buried in a long description,
-            # then the slot description's words decide.
-            desc = score_candidate(spec["description"], text)[0] if spec["description"] else 0.0
-            tie = (score_candidate(spec["query"], title)[0], desc)
-            kept.append(_Ranked(src, cand, title, score, matched, tie, order))
-        kept.sort(key=lambda r: (-r.score, -r.tie_break[0], -r.tie_break[1], r.order))
+            cand = item.candidate
+            kept.append(_Ranked(by_clip[cand.clip_id], cand, _title_of(cand), item.score,
+                                list(item.relevance.matched_terms)))
         top = kept[: self.opts.per_query]
         for index, ranked in enumerate(top, start=1):
             ranked.record = _candidate_record(index, ranked)
@@ -569,6 +571,16 @@ class _SearchRun:
 # ----------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------
+
+
+def _titled(cand: Any) -> Any:
+    """The candidate with its cleaned title in ``extra["title"]`` for scoring."""
+    title = _title_of(cand)
+    extra = dict(cand.extra or {})
+    if extra.get("title") == title:
+        return cand
+    extra["title"] = title
+    return dataclasses.replace(cand, extra=extra) if dataclasses.is_dataclass(cand) else cand
 
 
 def _title_of(cand: Any) -> str:

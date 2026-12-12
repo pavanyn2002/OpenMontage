@@ -54,6 +54,11 @@ _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9._\-]+")
 # stays ahead of ``small`` so an item with no mid-size derivative still
 # yields a usable resolution; the caller's size cap guards that case.
 VIDEO_RENDITION_PREFERENCE: tuple[str, ...] = ("large", "medium", "orig", "small", "mobile")
+# ``~large`` is ~1920px: enough for a 1080p frame with a slow zoom, without
+# fetching a multi-megabyte (sometimes TIFF) original. Medium (~1280px)
+# ranks below orig because it is soft on a full 1080p frame.
+IMAGE_RENDITION_PREFERENCE: tuple[str, ...] = ("large", "orig", "medium")
+_IMAGE_EXT_PREFERENCE: tuple[str, ...] = (".jpg", ".jpeg", ".png", ".tif", ".tiff")
 
 
 class NasaSource:
@@ -265,17 +270,17 @@ def _pick_video_url(file_urls: list[str]) -> str:
 
 
 def _pick_image_url(file_urls: list[str]) -> str:
-    """Pick the best image rendition from a NASA asset manifest.
+    """Pick the image rendition from a NASA asset manifest.
 
-    Same pattern as videos but for .jpg/.png/.tif. Prefer ``orig``,
-    fall back to ``large``. We skip ``thumb`` and ``small`` because
-    they're too low-res for CLIP embedding quality.
+    Ordered by `IMAGE_RENDITION_PREFERENCE`, and within a rendition JPEG/PNG
+    before TIFF. ``thumb`` and ``small`` are skipped: too low-res for a frame
+    or for CLIP embedding quality.
     """
-    priority = ("orig", "large", "medium")
+    priority = IMAGE_RENDITION_PREFERENCE
     buckets: dict[str, list[str]] = {p: [] for p in priority}
     for url in file_urls:
         lower = url.lower()
-        if not lower.endswith((".jpg", ".jpeg", ".png", ".tif", ".tiff")):
+        if not lower.endswith(_IMAGE_EXT_PREFERENCE):
             continue
         for p in priority:
             if f"~{p}." in lower:
@@ -283,7 +288,7 @@ def _pick_image_url(file_urls: list[str]) -> str:
                 break
     for p in priority:
         if buckets[p]:
-            return buckets[p][0]
+            return min(buckets[p], key=lambda u: _IMAGE_EXT_PREFERENCE.index("." + u.lower().rsplit(".", 1)[-1]))
     # Fallback: any jpg/png
     for url in file_urls:
         if url.lower().endswith((".jpg", ".jpeg", ".png")):

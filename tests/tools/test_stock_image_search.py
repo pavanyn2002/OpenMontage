@@ -112,7 +112,8 @@ def test_ranks_by_relevance_and_drops_junk(monkeypatch, tmp_path):
         "Pulsar sweeping radio beams diagram",
         "Pulsar beams illustration",
     ]
-    assert entry["candidates"][0]["relevance_score"] == 1.0
+    # Every query word matches; "radio" splits the "sweeping beams" phrase.
+    assert entry["candidates"][0]["relevance_score"] == 0.9
     assert entry["candidates"][0]["matched_terms"] == ["pulsar", "sweeping", "beams"]
     assert entry["dropped_low_relevance"] == 2
 
@@ -131,7 +132,7 @@ def test_ranking_merges_sources_and_respects_per_query(monkeypatch, tmp_path):
     assert [c["index"] for c in cands] == [1, 2, 3]
 
 
-def test_title_match_breaks_ties(monkeypatch, tmp_path):
+def test_exact_phrase_outranks_scattered_words(monkeypatch, tmp_path):
     loose = _cand("nasa", "1", "Engineers at work")
     loose.source_tags = "Engineers at work. They fit the cover over the Voyager golden record."
     exact = _cand("wikimedia", "2", "Voyager golden record cover")
@@ -141,8 +142,9 @@ def test_title_match_breaks_ties(monkeypatch, tmp_path):
                   download=False, contact_sheet=False)
 
     cands = result.data["results"][0]["candidates"]
-    assert [c["relevance_score"] for c in cands] == [1.0, 1.0]
+    # Both contain every word; only the exact title has them as a phrase.
     assert [c["source_id"] for c in cands] == ["2", "1"]
+    assert cands[0]["relevance_score"] == 1.0 > cands[1]["relevance_score"]
 
 
 def test_must_include_filters_candidates(monkeypatch, tmp_path):
@@ -363,3 +365,14 @@ def test_researched_documentary_assets_stage_lists_the_tool():
 
     manifest = load_pipeline_readonly("researched-documentary")
     assert "stock_image_search" in get_stage_tools(manifest, "assets")
+
+
+def test_unrelated_single_word_match_is_dropped_by_default(monkeypatch, tmp_path):
+    """"Bajaj Pulsar 180" shares one of three words with the query: junk."""
+    _use_sources(monkeypatch, _FakeSource("wikimedia", [_cand("wikimedia", "1", "Bajaj Pulsar 180 motorcycle")]))
+
+    result = _run(tmp_path, [{"query": "pulsar sweeping beams"}], download=False, contact_sheet=False)
+
+    entry = result.data["results"][0]
+    assert entry["candidates"] == []
+    assert entry["dropped_low_relevance"] == 1
