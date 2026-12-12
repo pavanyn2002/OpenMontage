@@ -20,6 +20,29 @@ from tools.base_tool import (
     ToolTier,
 )
 
+DEFAULT_MODEL = "gpt-4o-mini-tts"
+MODEL_ENV_VAR = "OPENAI_TTS_MODEL"
+
+# OpenAI shuts these speech models (and their snapshots) down on 2027-01-06.
+# The replacement it names, gpt-realtime-2.1-mini, is not served on
+# /v1/audio/speech, so there is no drop-in default to switch to; callers
+# choose a model through MODEL_ENV_VAR or another TTS provider.
+# https://developers.openai.com/api/docs/deprecations
+_DEPRECATED_MODEL_PREFIXES = ("tts-1", "gpt-4o-mini-tts")
+_SHUTDOWN_DATE = "2027-01-06"
+
+
+def _deprecation_warning(model: str) -> str | None:
+    if not model.startswith(_DEPRECATED_MODEL_PREFIXES):
+        return None
+    return (
+        f"OpenAI shuts down the speech model {model!r} on {_SHUTDOWN_DATE}; "
+        "requests to it fail after that date. OpenAI's named replacement "
+        "(gpt-realtime-2.1-mini) is not available on /v1/audio/speech. Set "
+        f"{MODEL_ENV_VAR} (or pass `model`) to a supported speech model, or "
+        "use another TTS provider."
+    )
+
 
 class OpenAITTS(BaseTool):
     name = "openai_tts"
@@ -76,8 +99,11 @@ class OpenAITTS(BaseTool):
             },
             "model": {
                 "type": "string",
-                "default": "gpt-4o-mini-tts",
-                "description": "OpenAI speech model",
+                "default": DEFAULT_MODEL,
+                "description": (
+                    f"OpenAI speech model. Defaults to ${MODEL_ENV_VAR} when set, "
+                    f"else {DEFAULT_MODEL} (shut down by OpenAI on {_SHUTDOWN_DATE})."
+                ),
             },
             "format": {
                 "type": "string",
@@ -93,7 +119,7 @@ class OpenAITTS(BaseTool):
             },
             "instructions": {
                 "type": "string",
-                "description": "Optional delivery instructions. Supported by gpt-4o-mini-tts.",
+                "description": "Optional delivery instructions. Not supported by tts-1 / tts-1-hd.",
             },
             "speed": {
                 "type": "number",
@@ -123,8 +149,18 @@ class OpenAITTS(BaseTool):
         return round(len(inputs.get("text", "")) * 0.000015, 4)
 
     @staticmethod
+    def _resolve_model(inputs: dict[str, Any]) -> str:
+        return (
+            inputs.get("model")
+            or os.environ.get(MODEL_ENV_VAR, "").strip()
+            or DEFAULT_MODEL
+        )
+
+    @staticmethod
     def _supports_instructions(model: str) -> bool:
-        return model.startswith("gpt-4o-mini-tts")
+        # Only the legacy tts-1 family rejects `instructions`; newer speech
+        # models (gpt-4o-mini-tts and successors) accept them.
+        return not model.startswith("tts-1")
 
     def execute(self, inputs: dict[str, Any]) -> ToolResult:
         if not os.environ.get("OPENAI_API_KEY"):
@@ -134,7 +170,9 @@ class OpenAITTS(BaseTool):
         try:
             result = self._generate(inputs)
         except Exception as exc:
-            return ToolResult(success=False, error=f"OpenAI TTS failed: {exc}")
+            warning = _deprecation_warning(self._resolve_model(inputs))
+            hint = f" ({warning})" if warning else ""
+            return ToolResult(success=False, error=f"OpenAI TTS failed: {exc}{hint}")
 
         result.duration_seconds = round(time.time() - start, 2)
         result.cost_usd = self.estimate_cost(inputs)
@@ -146,15 +184,15 @@ class OpenAITTS(BaseTool):
         from tools.analysis.audio_probe import probe_duration
 
         text = inputs["text"]
-        model = inputs.get("model", "gpt-4o-mini-tts")
+        model = self._resolve_model(inputs)
         voice = inputs.get("voice", "alloy")
         fmt = inputs.get("response_format") or inputs.get("format", "mp3")
         if inputs.get("instructions") and not self._supports_instructions(model):
             return ToolResult(
                 success=False,
                 error=(
-                    "OpenAI TTS instructions are only supported by "
-                    "gpt-4o-mini-tts. Use that model or omit instructions."
+                    f"OpenAI TTS instructions are not supported by {model}. "
+                    "Use a newer speech model or omit instructions."
                 ),
             )
 
@@ -177,10 +215,12 @@ class OpenAITTS(BaseTool):
             response.stream_to_file(output_path)
 
         audio_duration = probe_duration(output_path)
+        warning = _deprecation_warning(model)
 
         return ToolResult(
             success=True,
             data={
+                **({"warnings": [warning]} if warning else {}),
                 "provider": self.provider,
                 "model": model,
                 "voice": voice,
