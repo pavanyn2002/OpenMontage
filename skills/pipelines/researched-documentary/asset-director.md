@@ -40,7 +40,9 @@ call with `rank: true`. Each candidate needs `clip_path`, `slot_id`, `narration`
 black, frozen, letterboxed, low-resolution and too-short clips. When CLIP is installed,
 it also scores each sampled frame against the description and the narration line.
 It returns a verdict (`accept` / `review` / `reject`), the frame image paths, and
-`best_by_slot`. Never use a `reject`. Record the pick's `clip_score` as the asset's
+`best_by_slot`. Never use a `reject`. A `needs_slowdown` flag means the clip
+fills the slot only when slowed. Use it if it is the best match, and give the edit
+stage the speed from the flag. Record the pick's `clip_score` as the asset's
 `quality_score`. If `status` is `degraded` (no CLIP), every verdict is at best
 `review`, so the visual check below carries the decision.
 

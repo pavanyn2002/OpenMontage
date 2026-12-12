@@ -83,6 +83,8 @@ BAR_MIN_FRACTION = 0.06  # each bar must cover at least this share of the frame
 FROZEN_MEAN_DIFF = 0.5  # max mean abs diff between sampled frames
 NEAR_STATIC_MEAN_DIFF = 2.0
 DURATION_TOLERANCE = 0.05
+# edit-director may slow a clip down to 0.75x to fill its slot.
+MIN_PLAYBACK_SPEED = 0.75
 MOTION_THUMB = (64, 36)
 MATTE_THUMB_WIDTH = 160
 
@@ -256,6 +258,21 @@ def _safe_name(text: str) -> str:
 # ----------------------------------------------------------------------
 # Tool
 # ----------------------------------------------------------------------
+
+
+def _length_flags(clip_seconds: float, slot_seconds: Any) -> list[dict]:
+    """Too short even at MIN_PLAYBACK_SPEED -> reject; fits only when slowed -> review."""
+    if slot_seconds is None:
+        return []
+    slot = float(slot_seconds)
+    if clip_seconds + DURATION_TOLERANCE >= slot:
+        return []
+    if clip_seconds / MIN_PLAYBACK_SPEED + DURATION_TOLERANCE >= slot:
+        speed = max(MIN_PLAYBACK_SPEED, round(clip_seconds / slot, 2))
+        return [_flag("needs_slowdown", "review",
+                      f"clip is {clip_seconds:.2f}s for a {slot:.2f}s slot; use speed {speed:g} or split the slot")]
+    return [_flag("too_short", "reject",
+                  f"clip is {clip_seconds:.2f}s, slot needs {slot:.2f}s even at {MIN_PLAYBACK_SPEED:g}x speed")]
 
 
 class FootageMatch(BaseTool):
@@ -471,10 +488,7 @@ class FootageMatch(BaseTool):
             flags.append(_flag("low_resolution", "review",
                                f"{probe['width']}x{probe['height']} is below "
                                f"{settings['min_short_side']}px on the short side"))
-        slot_len = cand.get("duration_seconds")
-        if slot_len is not None and probe["duration"] + DURATION_TOLERANCE < float(slot_len):
-            flags.append(_flag("too_short", "reject",
-                               f"clip is {probe['duration']:.2f}s, slot needs {float(slot_len):.2f}s"))
+        flags += _length_flags(probe["duration"], cand.get("duration_seconds"))
 
         frames = self._sample(path, frame_dir, probe["duration"], settings["frames_per_clip"])
         frame_flags, metrics = analyze_frames([f["path"] for f in frames])

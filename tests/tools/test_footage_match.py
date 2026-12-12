@@ -231,6 +231,16 @@ def test_clip_shorter_than_slot_rejected(tmp_path, clips, no_clip):
     assert "too_short" not in _codes(ok)
 
 
+def test_clip_that_fits_when_slowed_is_review_not_reject(tmp_path, clips, no_clip):
+    # edit-director may slow a clip to 0.75x; a 3s clip covers a 3.6s slot
+    # that way, so it must not be thrown out as too short.
+    entry = _run(tmp_path, [_cand(clips["moving"], duration_seconds=3.6)])["results"][0]
+
+    assert "needs_slowdown" in _codes(entry)
+    assert "too_short" not in _codes(entry)
+    assert entry["verdict"] == "review"
+
+
 def test_missing_file_is_rejected_not_fatal(tmp_path, clips, no_clip):
     data = _run(tmp_path, [_cand(tmp_path / "nope.mp4"), _cand(clips["moving"])])
     assert data["results"][0]["verdict"] == "reject"
