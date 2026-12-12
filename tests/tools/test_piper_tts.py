@@ -174,3 +174,81 @@ def test_module_check_requires_a_runnable_main(monkeypatch, tmp_path):
     assert piper_module._piper_module_available() is False
     (package / "__main__.py").write_text("", encoding="utf-8")
     assert piper_module._piper_module_available() is True
+
+
+# ---------------------------------------------------------------------- #
+#  Pronunciation lexicon: respell what piper hears, keep the script text
+# ---------------------------------------------------------------------- #
+
+
+def _capture_stdin(monkeypatch, tmp_path):
+    calls = {}
+
+    def fake_run(cmd, **kwargs):
+        calls.update(kwargs)
+        (tmp_path / "out.wav").write_bytes(b"RIFF")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return calls
+
+
+def test_pronunciations_change_only_the_text_piper_hears(monkeypatch, tmp_path):
+    calls = _capture_stdin(monkeypatch, tmp_path)
+    text = "Bach and Kurt Waldheim studied DNA."
+
+    result = PiperTTS()._generate({
+        "text": text,
+        "pronunciations": {"DNA": "D N A", "Bach": "Bahk", "Waldheim": "Vald-hime"},
+        "output_path": str(tmp_path / "out.wav"),
+    })
+
+    assert result.success
+    assert calls["input"] == "Bahk and Kurt Vald-hime studied D N A."
+    assert result.data["text_length"] == len(text)
+    assert result.data["spoken_text"] == "Bahk and Kurt Vald-hime studied D N A."
+
+
+def test_spell_acronyms_is_off_by_default(monkeypatch, tmp_path):
+    calls = _capture_stdin(monkeypatch, tmp_path)
+
+    result = PiperTTS()._generate({"text": "DNA at NASA.", "output_path": str(tmp_path / "out.wav")})
+
+    assert calls["input"] == "DNA at NASA."
+    assert "spoken_text" not in result.data
+
+
+def test_spell_acronyms_opt_in(monkeypatch, tmp_path):
+    calls = _capture_stdin(monkeypatch, tmp_path)
+
+    PiperTTS()._generate({
+        "text": "DNA at NASA.", "spell_acronyms": True, "output_path": str(tmp_path / "out.wav"),
+    })
+
+    assert calls["input"] == "D N A at NASA."
+
+
+def test_invalid_pronunciations_fail_without_running_piper(monkeypatch, tmp_path):
+    def fail_run(*_args, **_kwargs):
+        raise AssertionError("piper must not run")
+
+    monkeypatch.setattr(subprocess, "run", fail_run)
+    monkeypatch.setattr(PiperTTS, "get_status", lambda self: ToolStatus.AVAILABLE)
+
+    result = PiperTTS().execute({
+        "text": "DNA", "pronunciations": {"DNA": 3}, "output_path": str(tmp_path / "out.wav"),
+    })
+
+    assert not result.success
+    assert "pronunciations" in result.error
+
+
+def test_lexicon_is_part_of_the_cache_key():
+    tool = PiperTTS()
+    base = {"text": "Bach", "model": "en_US-ryan-high"}
+
+    assert "pronunciations" in tool.idempotency_key_fields
+    assert "spell_acronyms" in tool.idempotency_key_fields
+    plain = tool.idempotency_key(base)
+    assert tool.idempotency_key({**base, "pronunciations": {"Bach": "Bahk"}}) != plain
+    assert tool.idempotency_key({**base, "spell_acronyms": True}) != plain
