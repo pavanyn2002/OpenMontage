@@ -18,7 +18,8 @@ What counts as a stated number in a diagram:
 
 Not checked: endpoint names, path names, coordinates, and designators that are
 part of a name ("Voyager 2", "Apollo 11"). Values 0 and 1 are too trivial to
-check ("one way").
+check ("one way"). Whole numbers under 1000 must match exactly; larger or
+decimal values may differ by 2% (rounding).
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from lib.claim_evidence import extract_numbers
 # claim survived fact-checking.
 _USABLE_VERDICTS = frozenset({"supported", "corrected", "softened"})
 _RELATIVE_TOLERANCE = 0.02
+# Below this, whole numbers are counted, not rounded: 99 is not "one hundred".
+_EXACT_BELOW = 1000
 _TRIVIAL_VALUES = frozenset({0.0, 1.0})
 # "Voyager 2", "Apollo 11", "Pioneer 10": a capitalised word then a short integer.
 _DESIGNATOR_RE = re.compile(r"\b([A-Z][A-Za-z]+)[ -](\d{1,2})\b(?![.,]\d)")
@@ -126,6 +129,8 @@ def reference_texts(script: Any, fact_check_report: Any) -> list[str]:
 def _same_value(a: float, b: float) -> bool:
     if a == b:
         return True
+    if all(float(x).is_integer() and abs(x) < _EXACT_BELOW for x in (a, b)):
+        return False
     return abs(a - b) <= _RELATIVE_TOLERANCE * max(abs(a), abs(b))
 
 

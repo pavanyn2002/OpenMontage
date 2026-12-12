@@ -104,6 +104,18 @@ class TestUnsupported:
         # 24 appears (24 hours) but 24 billion does not.
         assert unsupported_diagram_numbers([cut], _refs())
 
+    def test_small_whole_numbers_must_match_exactly(self):
+        # 99 is within 2% of a sourced 100, but a counter landing on 99 is a different claim.
+        refs = ["There are more than one hundred images."]
+        assert unsupported_diagram_numbers([_diagram("c", {"type": "counter", "to": 99})], refs)
+        assert unsupported_diagram_numbers([_diagram("c", {"type": "counter", "to": 100})], refs) == []
+
+    def test_rounding_tolerance_still_applies_to_large_and_decimal_values(self):
+        refs = ["It is 23.5 billion kilometres away, about 150,000,000 km from the Sun."]
+        cuts = [_diagram("a", {"type": "counter", "to": 23.6, "suffix": " billion km"}),
+                _diagram("b", {"type": "counter", "to": 151000000, "suffix": " km"})]
+        assert unsupported_diagram_numbers(cuts, refs) == []
+
     def test_non_diagram_cuts_are_ignored(self):
         cut = {"id": "s", "type": "stat_card", "source": "", "value": "999", "in_seconds": 0, "out_seconds": 3}
         assert unsupported_diagram_numbers([cut], _refs()) == []
